@@ -29,7 +29,7 @@ jobs:
       - name: Test playback modules
         run: >
           ./gradlew :api:test :api-spotify:test :api-web:test :api-ytmusic:test
-          :extensions:test :host-android:testDebugUnitTest :app:testDebugUnitTest
+          :extensions:test :engine:jvmTest :host-android:testDebugUnitTest :app:testDebugUnitTest
           -Pkotlin.daemon.jvmargs=-Xmx3072m
       - uses: actions/upload-artifact@v7
         if: failure()
