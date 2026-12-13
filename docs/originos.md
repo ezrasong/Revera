@@ -11,6 +11,7 @@ Install JDK 17 and 21, Android SDK Platform 37.0, Android Build Tools 37.0.0, an
 | `revera` | `app.revera.dev` | Standard Revera package |
 | `apple` | `com.apple.android.music` | OriginPlayer recognition candidate for global ROMs |
 | `luna` | `com.luna.music` | OriginPlayer recognition candidate for ROMs that whitelist Luna |
+| `spotify` | `com.spotify.music` | Spotify ReVanced test build for probing Spotify package recognition |
 
 The compatibility profiles default to ARM64. For a standard build, explicitly pass `-Pabis=arm64-v8a` for one ARM64 APK. Debug builds append `.debug`, which excludes them from the package recognition test. The app's production package for the standard profile stays `app.revera.dev`.
 
@@ -21,7 +22,10 @@ On Windows, the build script assembles each requested release, checks the packag
 ```powershell
 .\tools\build_originos.ps1
 .\tools\build_originos.ps1 -Identity apple -VersionName 1.1.0-originos.2 -VersionCode 100107
+.\tools\build_originos.ps1 -Identity spotify
 ```
+
+The Spotify profile can load a local Android resource overlay from `base/app/src/spotifyPersonal/res`. Place the launcher's `ic_launcher_foreground`, `ic_launcher_background`, and `ic_launcher_monochrome` drawables under its `drawable/` directory. This keeps personal artwork outside Git.
 
 On macOS or Linux, build and verify one profile at a time from `base/`. Copy its APK before building the next profile because the output filename is shared.
 
@@ -34,12 +38,12 @@ apk=app/build/outputs/apk/release/app-release.apk
 shasum -a 256 "$apk"
 ```
 
-GitHub Actions runs JVM tests and verifies all three identities using CI test signing. Personal release signing and APK distribution remain local. In-app updates from Revera's upstream server are disabled.
+GitHub Actions runs JVM tests and verifies the package identities using CI test signing. Personal release signing and APK distribution remain local. In-app updates from Revera's upstream server are disabled.
 
 ## Install on the Vivo
 
 1. Choose one profile and verify its SHA-256 against the matching checksum file.
-2. Check for an installed copy with that identity. Android allows one package per identity and requires the same signer for an update. Upstream Revera, Apple Music, and Luna can each conflict with their corresponding personal build. Use a different profile or back up the installed app before removing it manually. Package IDs have separate application data and sign-in.
+2. Check for an installed copy with that identity. Android allows one package per identity and requires the same signer for an update. Upstream Revera, Apple Music, Luna, and Spotify can each conflict with their corresponding personal build. Use a different profile or back up the installed app before removing it manually. Package IDs have separate application data and sign-in.
 3. Enable USB debugging and accept your computer's ADB prompt. Replace the example filename with the APK you selected.
 
 ```text
@@ -47,6 +51,7 @@ adb devices
 adb shell pm list packages app.revera.dev
 adb shell pm list packages com.apple.android.music
 adb shell pm list packages com.luna.music
+adb shell pm list packages com.spotify.music
 adb install -r artifacts/Revera-apple-arm64.apk
 ```
 
@@ -56,7 +61,7 @@ For manual sideloading, transfer the verified APK, open it through the phone's f
 
 Origin Ghost Player's public documentation describes the package allowlist and an Android media-session bridge. Revera owns its playback, so it publishes its own single `MediaSessionCompat` and MediaStyle notification from `PlaybackService`. The session exposes title, artist, album, duration, position, 640-pixel artwork when available, transport actions, and an activity intent. The implementation uses Android APIs. It requires neither a relay app nor notification access to other apps. [Origin Ghost Player](https://github.com/fvhde/origin-ghost-player) · [Media session guidance](https://developer.android.com/media/legacy/mediasession)
 
-ROM allowlists can differ by region and update. Apple is the first compatibility candidate on global ROMs. Luna is a separate candidate on firmware that recognizes it, including the larger lock-screen surface described in the public research. Origin Island, always-on display, and lock-screen recognition each need separate hardware verification. Revera continues to provide lyrics in its own UI. Native synchronized lyrics would need a verified OriginOS interface. [OriginPlayer discussion](https://www.reddit.com/r/Vivo/comments/1vrpqra/bring_any_media_player_to_originplayer/)
+ROM allowlists can differ by region and update. Origin Ghost Player documents Apple Music for global ROMs and Luna for Chinese ROMs, including the larger lock-screen surface. Spotify package recognition is experimental. Origin Island, always-on display, and lock-screen recognition each need separate hardware verification. Revera provides lyrics in its own UI. Native synchronized lyrics would need a verified OriginOS interface. [Origin Ghost Player development notes](https://github.com/fvhde/origin-ghost-player/blob/main/docs/DEV.md) · [OriginPlayer discussion](https://www.reddit.com/r/Vivo/comments/1vrpqra/bring_any_media_player_to_originplayer/)
 
 ## Playback and SpotX research
 
@@ -76,4 +81,4 @@ Settings → App → Playback diagnostics exports a report from a fixed set of s
 
 ## Update from upstream
 
-Keep `upstream` pointed at `https://github.com/caruno-git/Revera.git` and `origin` at the personal fork. Fetch and merge `upstream/main` into `feature/originos-edition`. Recheck the player bridge and recovery fixtures after Web Player changes. Rerun the workflow, rebuild the three packages with the same signing key and a higher version code, and repeat the Vivo smoke test after Android System WebView or OriginOS updates.
+Keep `upstream` pointed at `https://github.com/caruno-git/Revera.git` and `origin` at the personal fork. Fetch and merge `upstream/main` into `feature/originos-edition`. Recheck the player bridge and recovery fixtures after Web Player changes. Rerun the workflow, rebuild your packages with the same signing key and a higher version code, and repeat the Vivo smoke test after Android System WebView or OriginOS updates.

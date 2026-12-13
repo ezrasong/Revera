@@ -28,3 +28,4 @@ tools/badge-firebase/.firebase/
 tools/badge-firebase/functions/node_modules/
 tools/badge-firebase/functions/.env
 /artifacts/
+/base/app/src/spotifyPersonal/

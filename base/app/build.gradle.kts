@@ -20,15 +20,21 @@ val lineageFile = rootProject.file("keystore/${keystoreProperties.getProperty("l
 // -PautomixLab: a test app with its own data, installed alongside every regular/dev build.
 val automixLab = findProperty("automixLab") != null
 
-// Select one personal package per invocation so all three use the same source and release tasks.
+// Select one personal package per invocation using the shared source and release tasks.
 val originOsIdentity = providers.gradleProperty("originOsIdentity").orElse("revera").get()
 val originOsPackage = when (originOsIdentity) {
     "revera" -> null
     "apple" -> "com.apple.android.music"
     "luna" -> "com.luna.music"
-    else -> throw GradleException("originOsIdentity must be revera, apple, or luna.")
+    "spotify" -> "com.spotify.music"
+    else -> throw GradleException("originOsIdentity must be revera, apple, luna, or spotify.")
 }
 check(originOsPackage == null || !automixLab) { "OriginOS identities cannot be combined with automixLab." }
+val appLabel = when {
+    automixLab -> "Revera Mix Lab"
+    originOsIdentity == "spotify" -> "Spotify ReVanced"
+    else -> "Revera"
+}
 val requestedAbis = providers.gradleProperty("abis").orNull ?: if (originOsPackage != null) "arm64-v8a" else null
 
 /** The ABIs a release has an APK for, and how they are named in it (UpdateChecker reads the same names). */
@@ -62,7 +68,8 @@ android {
     val beta = findProperty("appVersionName") == null || version.contains("-beta")
     defaultConfig {
         applicationId = originOsPackage ?: if (automixLab) "app.revera.automixlab" else "app.revera.dev"
-        manifestPlaceholders["appLabel"] = if (automixLab) "Revera Mix Lab" else "Revera"
+        manifestPlaceholders["appLabel"] = appLabel
+        resValue("string", "brand_name", appLabel)
         // The adb command line (com.music.spotui.cli): betas and debug builds only.
         manifestPlaceholders["cliEnabled"] = beta.toString()
         minSdk = 29
@@ -86,6 +93,12 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+        resValues = true
+    }
+
+    if (originOsIdentity == "spotify") {
+        // An optional launcher artwork overlay for the owner's locally signed Spotify build.
+        sourceSets.getByName("release").res.directories.add("src/spotifyPersonal/res")
     }
 
     // Release key from the CI secrets (env), else keystore/keystore.properties.
@@ -130,7 +143,7 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "+${rootProject.extra["reveraGitCommit"]}"
-            manifestPlaceholders["appLabel"] = if (automixLab) "Revera Mix Lab" else "Revera dev"
+            manifestPlaceholders["appLabel"] = if (automixLab) appLabel else "$appLabel dev"
             manifestPlaceholders["cliEnabled"] = "true"
         }
         release {
@@ -140,7 +153,7 @@ android {
             // -PoverDev: the optimised build under the dev app's id, to measure the speed of a
             // beta on the test phone without replacing the signed beta installed there.
             if (findProperty("overDev") != null && !automixLab) {
-                manifestPlaceholders["appLabel"] = "Revera dev"
+                manifestPlaceholders["appLabel"] = "$appLabel dev"
             }
             // The Mix Lab stays drivable from the CLI in its optimised build, as in its debug one.
             if (automixLab) manifestPlaceholders["cliEnabled"] = "true"

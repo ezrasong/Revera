@@ -78,6 +78,7 @@ private fun playbackReport(packageName: String): String = buildString {
     val identity = when (packageName) {
         "com.apple.android.music" -> "Apple Music identity"
         "com.luna.music" -> "Luna Music identity"
+        "com.spotify.music" -> "Spotify identity"
         else -> "Revera identity"
     }
     appendLine("OriginOS package: $identity")

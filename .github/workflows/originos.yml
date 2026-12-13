@@ -50,6 +50,8 @@ jobs:
             package: com.apple.android.music
           - identity: luna
             package: com.luna.music
+          - identity: spotify
+            package: com.spotify.music
     defaults:
       run:
         working-directory: base

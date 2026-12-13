@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('revera', 'apple', 'luna')]
+    [ValidateSet('revera', 'apple', 'luna', 'spotify')]
     [string[]]$Identity = @('revera', 'apple', 'luna'),
     [string]$VersionName = '1.1.0-originos.1',
     [int]$VersionCode = 100106,
@@ -21,7 +21,7 @@ if (!(Test-Path -LiteralPath $aapt) -or !(Test-Path -LiteralPath $signer)) {
     throw 'Install Android SDK build-tools 37.0.0.'
 }
 $output = (New-Item -ItemType Directory -Path $OutputDirectory -Force).FullName
-$packages = @{ revera = 'app.revera.dev'; apple = 'com.apple.android.music'; luna = 'com.luna.music' }
+$packages = @{ revera = 'app.revera.dev'; apple = 'com.apple.android.music'; luna = 'com.luna.music'; spotify = 'com.spotify.music' }
 
 Push-Location (Join-Path $PSScriptRoot '../base')
 try {
@@ -42,7 +42,7 @@ try {
         & $signer verify --verbose --print-certs $source
         if ($LASTEXITCODE -ne 0) { throw "Signature verification failed for $profile." }
 
-        $name = "Revera-$profile-arm64.apk"
+        $name = if ($profile -eq 'spotify') { 'Spotify-ReVanced-arm64.apk' } else { "Revera-$profile-arm64.apk" }
         $apk = Join-Path $output $name
         Copy-Item -LiteralPath $source -Destination $apk
         $hash = (Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash.ToLowerInvariant()
