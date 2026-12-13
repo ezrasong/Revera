@@ -3,7 +3,8 @@ param(
     [string[]]$Identity = @('revera', 'apple', 'luna'),
     [string]$VersionName = '1.1.0-originos.1',
     [int]$VersionCode = 100106,
-    [string]$OutputDirectory = (Join-Path $PSScriptRoot '../artifacts')
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot '../artifacts'),
+    [string]$UpdateDevice
 )
 
 $ErrorActionPreference = 'Stop'
@@ -22,6 +23,29 @@ if (!(Test-Path -LiteralPath $aapt) -or !(Test-Path -LiteralPath $signer)) {
 }
 $output = (New-Item -ItemType Directory -Path $OutputDirectory -Force).FullName
 $packages = @{ revera = 'app.revera.dev'; apple = 'com.apple.android.music'; luna = 'com.luna.music'; spotify = 'com.spotify.music' }
+
+if ($UpdateDevice) {
+    if ($Identity.Count -ne 1) { throw 'Select one installed identity with -Identity when using -UpdateDevice.' }
+    $adb = Join-Path $sdk 'platform-tools/adb.exe'
+    if (!(Test-Path -LiteralPath $adb)) { $adb = (Get-Command adb.exe).Source }
+    $devicePackage = $packages[$Identity[0]]
+
+    function Get-DeviceVersionCode {
+        $packageInfo = (& $adb -s $UpdateDevice shell dumpsys package $devicePackage) -join " "
+        if ($LASTEXITCODE -ne 0) { throw "Could not query $devicePackage on $UpdateDevice." }
+        $installed = [regex]::Match($packageInfo, '\bversionCode=(\d+)\b')
+        if (!$installed.Success) { throw "$devicePackage is not installed on $UpdateDevice." }
+        return [int]$installed.Groups[1].Value
+    }
+
+    $installedVersionCode = Get-DeviceVersionCode
+    if (!$PSBoundParameters.ContainsKey('VersionCode')) {
+        $VersionCode = [Math]::Max($VersionCode, $installedVersionCode + 1)
+    }
+    if ($VersionCode -le $installedVersionCode) {
+        throw "VersionCode must be higher than the installed version ($installedVersionCode)."
+    }
+}
 
 Push-Location (Join-Path $PSScriptRoot '../base')
 try {
@@ -48,6 +72,11 @@ try {
         $hash = (Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash.ToLowerInvariant()
         "$hash  $name" | Set-Content -LiteralPath "$apk.sha256" -Encoding ascii
         Write-Output "$name $hash"
+        if ($UpdateDevice) {
+            & $adb -s $UpdateDevice install -r $apk
+            if ((Get-DeviceVersionCode) -ne $VersionCode) { throw "In-place update failed for $devicePackage." }
+            Write-Output "Updated $devicePackage to $VersionName ($VersionCode) on $UpdateDevice."
+        }
     }
 } finally {
     Pop-Location

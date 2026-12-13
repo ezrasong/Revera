@@ -57,11 +57,19 @@ adb install -r artifacts/Revera-apple-arm64.apk
 
 For manual sideloading, transfer the verified APK, open it through the phone's file manager, and allow that installer to install unknown apps when OriginOS prompts. Open Revera and sign in through its normal provider interface.
 
+To update an existing installation, use the same package identity and signing key. Android keeps app data and the existing permissions with a normal replacement install. On Windows, select the connected device and installed profile. The script chooses a higher version code when `-VersionCode` is omitted.
+
+```powershell
+adb devices
+$serial = Read-Host 'ADB device serial'
+.\tools\build_originos.ps1 -Identity spotify -VersionName 1.1.0-originos.2 -UpdateDevice $serial
+```
+
 ## Interoperability
 
 Origin Ghost Player's public documentation describes the package allowlist and an Android media-session bridge. Revera owns its playback, so it publishes its own single `MediaSessionCompat` and MediaStyle notification from `PlaybackService`. The session exposes title, artist, album, duration, position, 640-pixel artwork when available, transport actions, and an activity intent. The implementation uses Android APIs. It requires neither a relay app nor notification access to other apps. [Origin Ghost Player](https://github.com/fvhde/origin-ghost-player) · [Media session guidance](https://developer.android.com/media/legacy/mediasession)
 
-ROM allowlists can differ by region and update. Origin Ghost Player documents Apple Music for global ROMs and Luna for Chinese ROMs, including the larger lock-screen surface. Spotify package recognition is experimental. Origin Island, always-on display, and lock-screen recognition each need separate hardware verification. Revera provides lyrics in its own UI. Native synchronized lyrics would need a verified OriginOS interface. [Origin Ghost Player development notes](https://github.com/fvhde/origin-ghost-player/blob/main/docs/DEV.md) · [OriginPlayer discussion](https://www.reddit.com/r/Vivo/comments/1vrpqra/bring_any_media_player_to_originplayer/)
+ROM allowlists can differ by region and update. Origin Ghost Player documents Apple Music for global ROMs and Luna for Chinese ROMs, including the larger lock-screen surface. On a Vivo X300 Ultra running Chinese OriginOS 7, the Spotify profile appeared in the lock-screen Origin Player and on the home-screen Origin Island. Verify each surface on other firmware, including always-on display. Revera provides lyrics in its own UI. Native synchronized lyrics would need a verified OriginOS interface. [Origin Ghost Player development notes](https://github.com/fvhde/origin-ghost-player/blob/main/docs/DEV.md) · [OriginPlayer discussion](https://www.reddit.com/r/Vivo/comments/1vrpqra/bring_any_media_player_to_originplayer/)
 
 ## Playback and SpotX research
 
