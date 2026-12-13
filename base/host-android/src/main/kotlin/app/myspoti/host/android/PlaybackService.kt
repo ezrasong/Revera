@@ -203,6 +203,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
 
     override fun onDestroy() {
         instance = null
+        handler.removeCallbacksAndMessages(null)
         releaseLocks()
         session.release()
         scope.cancel()
@@ -345,6 +346,9 @@ class PlaybackService : MediaBrowserServiceCompat() {
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, info.title)
             .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, info.artist)
             .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, info.album)
+            .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, info.title)
+            .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, info.artist)
+            .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_DESCRIPTION, info.album)
             .putString(MediaMetadataCompat.METADATA_KEY_ALBUM_ART_URI, info.coverUrl)
             .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, info.durationMs)
             .apply {
@@ -949,8 +953,13 @@ class PlaybackService : MediaBrowserServiceCompat() {
             instance?.let { svc ->
                 svc.applyQueue()
                 svc.handler.removeCallbacksAndMessages(null)
+                svc.coverJob?.cancel()
                 ServiceCompat.stopForeground(svc, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                NotificationManagerCompat.from(svc).cancel(NOTIFICATION_ID)
                 svc.foreground = false
+                svc.session.setMetadata(null)
+                svc.session.setPlaybackState(PlaybackStateCompat.Builder()
+                    .setState(PlaybackStateCompat.STATE_STOPPED, 0L, 0f).build())
                 svc.session.isActive = false
                 svc.stopSelf()
             }
