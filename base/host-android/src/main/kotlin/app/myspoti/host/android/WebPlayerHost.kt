@@ -139,12 +139,15 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
             _online.value = hasInternet(connectivity.getNetworkCapabilities(connectivity.activeNetwork))
             connectivity.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
                 private var current: android.net.Network? = null
+                private var previousDefault: android.net.Network? = connectivity.activeNetwork
 
                 override fun onAvailable(network: android.net.Network) {
-                    val was = current
+                    val was = previousDefault
                     current = network
-                    setOnline(true)
-                    // The first call names the network the app started on: nothing to drop.
+                    previousDefault = network
+                    // The capability callback determines whether this default can carry playback.
+                    // Keep the previous identity across onLost so a later cellular default still
+                    // drops sockets that belong to the old Wi-Fi network.
                     if (was == null || was == network) return
                     AppLog.d("network changed: the relay's and the API's idle connections dropped")
                     ControlRelay.resetConnections()

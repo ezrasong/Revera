@@ -29,6 +29,7 @@ val originOsPackage = when (originOsIdentity) {
     else -> throw GradleException("originOsIdentity must be revera, apple, or luna.")
 }
 check(originOsPackage == null || !automixLab) { "OriginOS identities cannot be combined with automixLab." }
+val requestedAbis = providers.gradleProperty("abis").orNull ?: if (originOsPackage != null) "arm64-v8a" else null
 
 /** The ABIs a release has an APK for, and how they are named in it (UpdateChecker reads the same names). */
 val RELEASE_ABIS = listOf("arm64-v8a", "armeabi-v7a")
@@ -77,7 +78,7 @@ android {
         buildConfigField("String", "BADGE_SERVER_URL", "\"$badgeServerUrl\"")
         buildConfigField("String", "BADGE_PUBLIC_KEY", "\"$badgePublicKey\"")
         // -Pabis=arm64-v8a: one APK for one phone (the test builds). Without it, the ABI splits below.
-        (findProperty("abis") as String?)?.let { ndk { abiFilters += it.split(",") } }
+        requestedAbis?.let { ndk { abiFilters += it.split(",") } }
         // On-device tests (codecs): ./gradlew connectedDebugAndroidTest
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -155,7 +156,7 @@ android {
     // universal one (both ABIs). x86 is left out: no phone or TV Myspoti targets runs it.
     splits {
         abi {
-            isEnable = findProperty("abis") == null
+            isEnable = requestedAbis == null
             reset()
             include(*RELEASE_ABIS.toTypedArray())
             isUniversalApk = true
@@ -163,7 +164,7 @@ android {
     }
     packaging {
         jniLibs {
-            if ((findProperty("abis") as String?)?.split(",")?.contains("x86_64") != true) {
+            if (requestedAbis?.split(",")?.contains("x86_64") != true) {
                 excludes += "lib/x86_64/**"
             }
             excludes += "lib/x86/**"

@@ -36,6 +36,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okio.buffer
+import okio.source
 
 /** What the notification, lock screen, Bluetooth and Android Auto show. */
 data class NowPlayingInfo(
@@ -460,13 +462,20 @@ class PlaybackService : MediaBrowserServiceCompat() {
             val bytes = runCatching {
                 if (candidate.startsWith("http")) {
                     http.newCall(Request.Builder().url(candidate).build()).execute().use { r ->
-                        if (r.isSuccessful) r.body.bytes() else null.also { android.util.Log.w("Myspoti", "cover http ${r.code} $candidate") }
+                        if (r.isSuccessful) r.body.byteStream().readCoverBytes()
+                        else null.also { android.util.Log.w("Myspoti", "cover http ${r.code}") }
                     }
-                } else contentResolver.openInputStream(Uri.parse(candidate))?.use { it.readBytes() }
-            }.onFailure { android.util.Log.w("Myspoti", "cover $candidate: $it") }.getOrNull() ?: continue
+                } else contentResolver.openInputStream(Uri.parse(candidate))?.use { it.readCoverBytes() }
+            }.onFailure { android.util.Log.w("Myspoti", "cover fetch failed: ${it.javaClass.simpleName}") }.getOrNull() ?: continue
             decode(bytes)?.let { return it }
         }
         return null
+    }
+
+    private fun java.io.InputStream.readCoverBytes(): ByteArray? {
+        val source = source().buffer()
+        if (source.request(COVER_MAX_BYTES + 1)) return null
+        return source.readByteArray()
     }
 
     /** Never decodes more pixels than needed, never keeps more than [COVER_MAX_PX] a side. */
@@ -824,6 +833,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
         private val http = OkHttpClient()
         /** The largest side kept for artwork: what Android's media controls expect (640 is Spotify's biggest cover). */
         private const val COVER_MAX_PX = 640
+        private const val COVER_MAX_BYTES = 8L * 1024 * 1024
         /** About four 640 px covers. */
         private const val COVER_CACHE_BYTES = 8 * 1024 * 1024
         /** Pause before each new try of a failed cover; after the last one the cover waits for the next state change. */
