@@ -26,10 +26,15 @@ class SpotifyPlayerCharacterizationTest {
         override val messages = MutableSharedFlow<String>(extraBufferCapacity = 64)
         /** Every call the player made: method, its arguments (json text) and when it was sent. */
         val calls = CopyOnWriteArrayList<Triple<String, String, Long>>()
+        var failNextPlay = false
         override suspend fun evaluate(script: String) {
             val m = Regex("""Myspoti\.call\((\d+), "([^"]+)", (.*)\)\.catch""", RegexOption.DOT_MATCHES_ALL).find(script) ?: return
-            calls += Triple(m.groupValues[2], m.groupValues[3], time.now())
-            messages.emit("""{"type":"result","id":${m.groupValues[1]},"ok":true,"value":null}""")
+            val (id, method, args) = m.destructured
+            calls += Triple(method, args, time.now())
+            if (method == "player.play" && failNextPlay) {
+                failNextPlay = false
+                messages.emit("""{"type":"result","id":$id,"ok":false,"error":"No such device"}""")
+            } else messages.emit("""{"type":"result","id":$id,"ok":true,"value":null}""")
         }
         suspend fun post(json: String) = messages.emit(json)
     }
@@ -183,6 +188,46 @@ class SpotifyPlayerCharacterizationTest {
         waitFor("song state") { player.state.value?.item?.uri == "spotify:track:A" }
         host.post(state(ad))
         waitFor("ad flag") { player.adPlaying.value }
+    }
+
+    @Test fun `a paused next request is not replayed when an ad ends on a different song`() = time.test {
+        adBreak()
+        player.next()
+        player.pause()
+        host.post(state(track("C2"), paused = true))
+        waitFor("break over") { !player.adPlaying.value }
+        delay(SpotifyPlayer.AD_END_SETTLE_MS + 3_000)
+        assertTrue(sent("player.play").isEmpty() && sent("player.resume").isEmpty())
+        assertEquals(true, player.state.value?.isPaused)
+    }
+
+    @Test fun `a refused play callback arriving after pause does not start the playlist`() = time.test {
+        host.post("""{"type":"ready"}""")
+        waitFor("page ready") { bridge.ready.value }
+        host.post(state(track("A"), track("B")))
+        waitFor("playing A") { player.state.value?.item?.uri == "spotify:track:A" }
+        player.play("spotify:playlist:C", trackUri = "spotify:track:B")
+        player.pause()
+        host.post("""{"type":"refused","kind":"play"}""")
+        delay(2_000)
+        assertEquals(1, sent("player.play").size)
+    }
+
+    @Test fun `pause supersedes a delayed command retry and a new play can still start`() = time.test {
+        host.post("""{"type":"ready"}""")
+        waitFor("page ready") { bridge.ready.value }
+        host.post(state(track("A"), track("B")))
+        waitFor("playing A") { player.state.value?.item?.uri == "spotify:track:A" }
+        host.failNextPlay = true
+        val oldPlay = scope.launch { player.play("spotify:playlist:C", trackUri = "spotify:track:B") }
+        waitFor("first play was sent") { sent("player.play").size == 1 }
+        player.notePauseRequested()
+        oldPlay.join()
+        assertEquals(1, sent("player.play").size)
+        player.pause()
+        player.play("spotify:playlist:C", trackUri = "spotify:track:C2")
+        assertEquals(2, sent("player.play").size)
+        assertTrue("spotify:track:C2" in sent("player.play").last().second)
     }
 
     @Test fun `of two picks made during the same ad only the last is played after it, once`() = time.test {

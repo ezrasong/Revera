@@ -165,7 +165,12 @@ object SongPlayer {
     @Volatile private var wantPausedUntil = 0L
 
     private fun intendPlaying() { wantPlayingUntil = SystemClock.elapsedRealtime() + 4000; wantPausedUntil = 0; reconcileAfter(intentEnded, 4000) }
-    private fun intendPaused() { wantPausedUntil = SystemClock.elapsedRealtime() + 1500; wantPlayingUntil = 0; reconcileAfter(intentEnded, 1500) }
+    private fun intendPaused() {
+        resumeWhenReady = false
+        wantPausedUntil = SystemClock.elapsedRealtime() + 1500
+        wantPlayingUntil = 0
+        reconcileAfter(intentEnded, 1500)
+    }
 
     private val mirrorPauseGuard = MirrorPauseGuard()
 
@@ -1271,7 +1276,7 @@ object SongPlayer {
                     val checkLater = pullBack && checkAfter && _activeDevice.value == null
                     if (pullBack && !checkLater && api.ready.value) takeBackPlayback()
                     // Both may wait (a mirror's end, a device check): the session may have ended meanwhile.
-                    if (session != sessionGen.get()) return@withLock
+                    if (gen != transportGen.get() || session != sessionGen.get()) return@withLock
                     // A cancellation of the caller is never swallowed (it must unwind); only the
                     // transport's own timeout and a real failure are logged here.
                     try {
@@ -2573,7 +2578,11 @@ object SongPlayer {
         if (LocalPlayer.active.value) { YtmDownloadRadio.pause(); LocalPlayer.pause(); return }
         intendPaused()
         positionMs = getCurrentPosition(); positionAt = SystemClock.elapsedRealtime(); playing = false
-        if (send) { transport(pullBack = false) { api.player.pause() }; jamFollowUp(wantPaused = true) }
+        if (send) {
+            MyspotiRuntime.spotify.player.notePauseRequested()
+            transport(pullBack = false) { api.player.pause() }
+            jamFollowUp(wantPaused = true)
+        }
     }
 
     /**
