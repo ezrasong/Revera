@@ -46,7 +46,7 @@
   const READY_TIMEOUT_MS = 60000;
 
   const post = msg => {
-    const json = JSON.stringify(msg);
+    const json = JSON.stringify({ ...msg, page: window.__mspPage });
     try {
       if (window.MyspotiHost && typeof window.MyspotiHost.postMessage === 'function') return window.MyspotiHost.postMessage(json);
       if (typeof window.__mspHostPost === 'function') return window.__mspHostPost(json);

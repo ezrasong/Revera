@@ -49,8 +49,9 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: () 
 
     /** `state` and `queue` messages, raw payload of each. DROP_OLDEST: under a stall the
      * newest state is the only one that matters; SUSPEND would drop exactly that one. */
-    private val _events = MutableSharedFlow<Pair<String, JsonElement>>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-    val events: SharedFlow<Pair<String, JsonElement>> = _events
+    data class Event(val type: String, val value: JsonElement, val page: Int)
+    private val _events = MutableSharedFlow<Event>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    val events: SharedFlow<Event> = _events
 
     init {
         // Listening before the constructor returns (undispatched): a page message posted right
@@ -102,7 +103,7 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: () 
         if ("widevine-license" !in url) return
         app.myspoti.spotify.report.Refusal402.licence((msg["status"] as? JsonPrimitive)?.intOrNull ?: 0)
         // The player reads them too: refusals in a row stop playback (see SpotifyPlayer.onLicence).
-        _events.tryEmit("licence" to msg)
+        _events.tryEmit(Event("licence", msg, pagesGone))
     }
 
     private fun handle(raw: String) {
@@ -110,6 +111,8 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: () 
         // Lenient reads: a field of an unexpected type counts as missing.
         fun field(name: String) = msg[name] as? JsonPrimitive
         val type = field("type")?.contentOrNull
+        val page = pagesGone
+        if (field("page")?.intOrNull?.let { it != page } == true) return
         if (type == "state") {
             val track = ((msg["state"] as? JsonObject)?.get("track") as? JsonObject)?.get("name")?.toString()
             if (track != null && track != lastTrack) { lastTrack = track; app.myspoti.spotify.report.Refusal402.song() }
@@ -137,12 +140,12 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: () 
                 if (field("ok")?.booleanOrNull == true) waiter.complete(msg["value"] ?: JsonNull)
                 else waiter.completeExceptionally(BridgeException(field("error")?.contentOrNull ?: "bridge error"))
             }
-            "state" -> _events.tryEmit("state" to (msg["state"] ?: JsonNull))
-            "queue" -> _events.tryEmit("queue" to (msg["queue"] ?: JsonNull))
+            "state" -> _events.tryEmit(Event("state", msg["state"] ?: JsonNull, page))
+            "queue" -> _events.tryEmit(Event("queue", msg["queue"] ?: JsonNull, page))
             // Spotify refused a playback command (HTTP 402/403 on Connect), see ControlRelay.
-            "refused" -> _events.tryEmit("refused" to msg)
+            "refused" -> _events.tryEmit(Event("refused", msg, page))
             // The page's EME probe (see player-bridge.js): whether Widevine works in this WebView.
-            "drm" -> _events.tryEmit("drm" to msg)
+            "drm" -> _events.tryEmit(Event("drm", msg, page))
             "error" -> _ready.value = false
         }
     }

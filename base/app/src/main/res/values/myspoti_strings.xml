@@ -113,6 +113,7 @@
     <string name="playback_diagnostics">Playback diagnostics</string>
     <string name="playback_diagnostics_detail">Inspect playback and share a sanitized report</string>
     <string name="playback_diagnostics_export">Export report</string>
+    <string name="playback_recovery_failed">Spotify playback stopped responding. Press Play to try again.</string>
     <string name="local_playlist_subtitle">On this device</string>
     <string name="local_playlist_new">Playlist on this device</string>
     <string name="local_added_section">Added on this device</string>

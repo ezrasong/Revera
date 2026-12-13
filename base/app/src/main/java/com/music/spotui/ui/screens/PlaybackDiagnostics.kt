@@ -17,7 +17,7 @@ import androidx.compose.ui.res.stringResource
 import app.myspoti.engine.R
 import app.myspoti.host.android.MyspotiRuntime
 import app.myspoti.host.android.PlaybackService
-import com.music.spotui.di.CastPlayback
+import com.music.spotui.cast.CastPlayback
 import com.music.spotui.di.LocalPlayer
 import com.music.spotui.di.NativeAudio
 import com.music.spotui.di.SongPlayer

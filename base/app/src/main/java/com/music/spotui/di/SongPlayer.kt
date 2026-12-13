@@ -340,6 +340,20 @@ object SongPlayer {
             }
         }
         scope.launch { MyspotiRuntime.spotify.player.stalled.collect { on -> onSoundStalled(on) } }
+        scope.launch {
+            MyspotiRuntime.spotify.player.recoveryFailed.collect {
+                if (LocalPlayer.active.value || YtmWebPlayback.active || NativeAudio.holdsPlayback ||
+                    !acceptsSessionUpdates()) return@collect
+                val state = api.player.state.value ?: return@collect
+                if (!state.isPaused || state.isBuffering) return@collect
+                wantPlayingUntil = 0L
+                pendingTrackId = null
+                pendingItemUri = null
+                applyState(state)
+                android.widget.Toast.makeText(Graph.app, app.myspoti.engine.R.string.playback_recovery_failed,
+                    android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
         // Ads on a Connect device the music was sent to are muted there (#153).
         com.music.spotui.connect.RemoteAdMute.start()
         // Smart shuffle plays a mixed order as the list and leaves Spotify's own shuffle off, so
