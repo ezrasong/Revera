@@ -7,7 +7,13 @@ pluginManagement {
                 includeGroupByRegex("androidx.*")
             }
         }
-        mavenCentral()
+        mavenCentral {
+            // The Foojay plugin marker and implementation live in the Gradle Plugin Portal.
+            content {
+                excludeGroup("org.gradle.toolchains.foojay-resolver-convention")
+                excludeGroup("org.gradle.toolchains")
+            }
+        }
         gradlePluginPortal()
     }
 }

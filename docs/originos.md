@@ -4,7 +4,7 @@ Personal ARM64 builds for the Vivo X300 Ultra. The application uses Revera's exi
 
 ## Build and sign
 
-Install JDK 21, Android SDK Platform 37.0, Android Build Tools 37.0.0, and platform-tools. Run the Gradle wrapper from `base/`. The version and version code are explicit inputs for upgrades. Keep the same key and increase the version code for subsequent installs.
+Install JDK 17 and 21, Android SDK Platform 37.0, Android Build Tools 37.0.0, and platform-tools. Gradle runs on 21 and compiles the JVM modules with the Java 17 toolchain. Run the Gradle wrapper from `base/`. The version and version code are explicit inputs for upgrades. Keep the same key and increase the version code for subsequent installs.
 
 | Profile | Release package | Intended use |
 | --- | --- | --- |
