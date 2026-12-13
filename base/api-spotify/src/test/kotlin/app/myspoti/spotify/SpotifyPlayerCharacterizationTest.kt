@@ -56,15 +56,92 @@ class SpotifyPlayerCharacterizationTest {
     private fun track(name: String) =
         """{"kind":"track","uri":"spotify:track:$name","uid":"u$name","name":"$name","durationMs":200000}"""
 
-    private fun state(item: String, next: String? = null, paused: Boolean = false) =
+    private fun state(item: String, next: String? = null, paused: Boolean = false, buffering: Boolean = false) =
         """{"type":"state","state":{"track":$item,"contextUri":"spotify:playlist:C","next":${next ?: "null"},"isPaused":$paused,
-            |"isBuffering":false,"positionMs":0,"timestamp":${time.now()},"restrictions":{}}}""".trimMargin()
+            |"isBuffering":$buffering,"positionMs":0,"timestamp":${time.now()},"restrictions":{}}}""".trimMargin()
 
     private val ad = """{"kind":"ad","uri":"spotify:ad:1","name":"ad","durationMs":30000}"""
 
     private suspend fun waitFor(what: String, ms: Long = 10_000, cond: () -> Boolean) = time.waitFor(what, ms, cond)
 
     private fun sent(method: String) = host.calls.filter { it.first == method }
+
+    @Test fun `fresh buffering reports do not defer recovery indefinitely`() = time.test {
+        host.post("""{"type":"ready"}""")
+        waitFor("page ready") { bridge.ready.value }
+        repeat(20) {
+            host.post(state(track("A"), track("B"), buffering = true))
+            delay(2_000)
+        }
+        assertTrue(sent("player.seek").isNotEmpty(), "buffering time belongs to the transition")
+    }
+
+    @Test fun `repeated failure reaches a paused state even when the reload never returns ready`() = time.test {
+        host.post("""{"type":"ready"}""")
+        waitFor("page ready") { bridge.ready.value }
+        var reloads = 0
+        player.reloadHost = { reloads++ }
+        repeat(50) {
+            host.post(state(track("A"), track("B"), buffering = true))
+            delay(2_000)
+        }
+        assertEquals(1, sent("player.seek").size)
+        assertEquals(1, reloads)
+        assertEquals(true, player.state.value?.isPaused)
+        assertEquals(false, player.state.value?.isBuffering)
+        assertEquals(0, sent("player.next").size)
+    }
+
+    @Test fun `recovery waits through an offline transition and retries on the new connection`() = time.test {
+        host.post("""{"type":"ready"}""")
+        waitFor("page ready") { bridge.ready.value }
+        var offline = true
+        player.recoveryHeld = { offline }
+        host.post(state(track("A"), track("B"), buffering = true))
+        delay(35_000)
+        assertTrue(sent("player.seek").isEmpty())
+        offline = false
+        waitFor("repair on the replacement connection") { sent("player.seek").size == 1 }
+    }
+
+    @Test fun `a replaced WebView cannot acknowledge ready or publish late playback state`() = time.test {
+        host.post("""{"type":"ready","page":0}""")
+        waitFor("initial page") { bridge.ready.value }
+        bridge.pageGone()
+        host.post("""{"type":"ready","page":0}""")
+        delay(100)
+        assertFalse(bridge.ready.value)
+        host.post("""{"type":"ready","page":1}""")
+        host.post(state(track("B")).replaceFirst("{", """{"page":1,"""))
+        waitFor("new track") { player.state.value?.item?.uri == "spotify:track:B" }
+        host.post(state(track("A"), buffering = true).replaceFirst("{", """{"page":0,"""))
+        delay(100)
+        assertEquals("spotify:track:B", player.state.value?.item?.uri)
+        assertEquals(false, player.state.value?.isBuffering)
+    }
+
+    @Test fun `previous supersedes a next that was still waiting for the page`() = time.test {
+        host.post("""{"type":"ready"}""")
+        waitFor("page ready") { bridge.ready.value }
+        host.post(state(track("A"), track("B"), buffering = true))
+        waitFor("buffering") { player.state.value?.isBuffering == true }
+        player.next()
+        player.previous()
+        delay(13_000)
+        assertEquals(1, sent("player.next").size)
+        assertEquals(1, sent("player.previous").size)
+        assertTrue(sent("player.play").isEmpty())
+    }
+
+    @Test fun `a skip from an empty queue never invents a recovery target`() = time.test {
+        host.post("""{"type":"ready"}""")
+        waitFor("page ready") { bridge.ready.value }
+        player.next()
+        player.previous()
+        delay(20_000)
+        assertTrue(sent("player.play").isEmpty())
+        assertTrue(sent("player.seek").isEmpty())
+    }
 
     @Test fun `an acknowledged skip with no track change retries only once before reload`() = time.test {
         host.post("""{"type":"ready"}""")

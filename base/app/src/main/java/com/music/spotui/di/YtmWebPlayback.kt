@@ -23,6 +23,7 @@ object YtmWebPlayback {
         allowed = { radioEnabled() && !com.music.spotui.data.DataSaver.active },
         load = { seed -> if (sourceMode) Graph.api.getRecommendations(listOf(seed.substringAfterLast(':'))) else YtmRuntime.account.actions.radio(seed).map(Graph.api::songOf) })
     private var recovery: Job? = null
+    private var bufferingTimeout: Job? = null
     private var generation = 0L
     private var observing = false
     private var readyForState = false
@@ -91,6 +92,7 @@ object YtmWebPlayback {
         radioLoading = false; radioFailed = false; waitingForRadio = false; radioTriedSeed = null
         job?.cancel()
         recovery?.cancel()
+        bufferingTimeout?.cancel()
         control?.cancel()
         pendingPaused = null
         val mine = ++generation
@@ -135,7 +137,8 @@ object YtmWebPlayback {
                     if (!YtmRuntime.account.refreshSignIn()) error("YouTube Music is signed out")
                     if (!page.ready.value) {
                         YtmRuntime.account.open()
-                        withTimeout(30_000) { page.ready.first { it } }
+                        withTimeoutOrNull(30_000) { page.ready.first { it } }
+                            ?: error("YouTube Music page did not become ready")
                     }
                     if (mine != generation) return@read
                     page.setAudible(intended)
@@ -149,19 +152,8 @@ object YtmWebPlayback {
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                if (mine == generation) {
-                    val keepPaused = !intended
-                    intended = false
-                    AppLog.d("ytmusic playback failed: ${e.javaClass.simpleName}: ${e.message}")
-                    publish(lastState?.copy(paused = true), loading = false)
-                    Toast.makeText(Graph.app, app.myspoti.engine.R.string.ytm_playback_failed, Toast.LENGTH_LONG).show()
-                    runCatching { page.pause() }
-                    if (sourceMode) {
-                        val original = picked
-                        val queue = list
-                        if (original != null && mine == generation) SongPlayer.webSourceFailed(original, queue, context, positionMs, keepPaused)
-                    }
-                }
+                AppLog.d("ytmusic playback failed: ${e.javaClass.simpleName}")
+                playbackFailed(mine, positionMs)
             }
         }
     }
@@ -217,13 +209,15 @@ object YtmWebPlayback {
             page.ready.collect { ready ->
                 if (active && readyForState && !ready) {
                     readyForState = false
+                    bufferingTimeout?.cancel()
                     val song = picked ?: return@collect
                     val mine = generation
                     val at = position
                     recovery?.cancel()
                     recovery = scope.launch {
                         try {
-                            withTimeout(30_000) { page.ready.first { it } }
+                            withTimeoutOrNull(30_000) { page.ready.first { it } }
+                                ?: error("YouTube Music page did not recover")
                             if (!active || mine != generation) return@launch
                             page.setAudible(intended)
                             page.play(id(song)) { at }
@@ -235,11 +229,8 @@ object YtmWebPlayback {
                             page.state.value?.let(::onState)
                         } catch (e: CancellationException) { throw e }
                         catch (e: Exception) {
-                            if (active && mine == generation) {
-                                intended = false
-                                publish(lastState?.copy(paused = true), false)
-                                AppLog.d("ytmusic recovery failed: ${e.javaClass.simpleName}")
-                            }
+                            AppLog.d("ytmusic recovery failed: ${e.javaClass.simpleName}")
+                            playbackFailed(mine, at)
                         }
                     }
                 }
@@ -247,11 +238,40 @@ object YtmWebPlayback {
         }
     }
 
+    private suspend fun playbackFailed(request: Long, positionMs: Long) {
+        if (!active || request != generation) return
+        val keepPaused = !intended
+        intended = false
+        readyForState = false
+        pendingPaused = null
+        lastState = lastState?.copy(paused = true, buffering = false)
+        publish(lastState, loading = false)
+        Toast.makeText(Graph.app, app.myspoti.engine.R.string.ytm_playback_failed, Toast.LENGTH_LONG).show()
+        try { withTimeoutOrNull(3_000) { page.pause() } }
+        catch (e: CancellationException) { throw e }
+        catch (_: app.myspoti.web.PageException) { /* The page may already be gone. */ }
+        if (request == generation && sourceMode) {
+            picked?.let { SongPlayer.webSourceFailed(it, list, context, positionMs, keepPaused) }
+        }
+    }
+
     private fun onState(state: PageState) {
         val song = picked ?: return
-        if (state.ad) { publish(state.copy(positionMs = position, durationMs = song.durationMs.toLong()), loading = false); return }
+        if (state.ad) {
+            bufferingTimeout?.cancel()
+            publish(state.copy(positionMs = position, durationMs = song.durationMs.toLong()), loading = false)
+            return
+        }
         if (state.trackId != id(song)) return
         lastState = state
+        if (!intended || !state.buffering || state.ended) bufferingTimeout?.cancel()
+        else if (bufferingTimeout?.isActive != true) {
+            val mine = generation
+            bufferingTimeout = scope.launch {
+                delay(45_000)
+                if (intended) playbackFailed(mine, position)
+            }
+        }
         if (state.ended) {
             if (intended && pendingPaused != true && MixedPlaylistQueue.onYtmEnded(uri(song))) return
             if (!radioEnabled()) dropRadioTail()
@@ -389,6 +409,7 @@ object YtmWebPlayback {
     }
     private fun setPaused(paused: Boolean) {
         intended = !paused
+        if (paused) bufferingTimeout?.cancel()
         if (paused && waitingForRadio) {
             autoplay.cancel(); radioLoading = false; waitingForRadio = false
             SongPlayer.onYtmQueueChanged()
@@ -538,6 +559,7 @@ object YtmWebPlayback {
         radioLoading = false; waitingForRadio = false
         job?.cancel()
         recovery?.cancel()
+        bufferingTimeout?.cancel()
         control?.cancel()
         pendingPaused = null
         cleanup = scope.launch { runCatching { page.setAudible(false); page.pause() }; if (!YtmRuntime.available) YtmRuntime.host.unload() }

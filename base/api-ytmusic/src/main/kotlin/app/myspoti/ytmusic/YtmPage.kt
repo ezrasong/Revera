@@ -137,9 +137,11 @@ class YtmPage(
 
     /** A same-document navigation may invalidate a command while the player keeps playing. */
     private suspend fun finishPlay(trackId: String, positionMs: () -> Long, keepWanted: Boolean) {
-        kotlinx.coroutines.withTimeout(if (audible) maxOf(loadMs, 90_000L) else loadMs) {
+        val timeout = if (audible) maxOf(loadMs, 90_000L) else loadMs
+        val started = withTimeoutOrNull(timeout) {
             var reloaded = false
-            while (true) {
+            var playing = false
+            while (!playing) {
                 try {
                     bridge.ready.first { it }
                     val current = _state.first { it?.trackId == trackId }
@@ -148,16 +150,17 @@ class YtmPage(
                     call("resume")
                     // A command result only acknowledges the JS call. During a SPA change the
                     // player can still be unstarted/cued (or paused) until its media is ready.
-                    val started = withTimeoutOrNull(1_500) {
+                    playing = withTimeoutOrNull(1_500) {
                         _state.first { it?.trackId == trackId && !it.paused && !it.buffering && !it.ended && !it.ad }
-                    }
-                    if (started != null) return@withTimeout
+                    } != null
                 } catch (e: app.myspoti.web.PageException) {
                     reloaded = true
                     delay(100)
                 }
             }
+            true
         }
+        if (started != true) throw PageException("play: media did not start in ${timeout / 1000} s")
     }
 
     private suspend fun seekIfOff(at: Long, s: PageState? = _state.value) {
