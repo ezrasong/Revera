@@ -579,7 +579,7 @@ class NativeEngine(
         if (sm == null || sm.states.isEmpty() || index == null || index !in sm.states.indices) {
             // Playback moved to another device: `state_clear` with no state_ref (connect capture).
             // Remember the song before the state is cleared: the caller needs it to pull playback back.
-            val takenUri = current?.track?.metadata?.uri
+            val takenUri = _now.value?.takeIf { it.playing || it.buffering }?.uri
             val takenPosition = current?.lastPosition ?: 0L
             takeLookahead()
             ackCommand()

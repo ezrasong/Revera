@@ -1852,8 +1852,9 @@ object SongPlayer {
         return false
     }
 
-    internal fun playColdResumeFromNative() {
+    internal fun playColdResumeFromNative(isCurrent: () -> Boolean) {
         main.post {
+            if (!isCurrent()) return@post
             val np = _nowPlaying.value
             if (np.uri.isBlank()) return@post
             val q = _queue.value
@@ -1867,8 +1868,9 @@ object SongPlayer {
     internal fun hasSongAfter(): Boolean =
         _nowPlaying.value.next != null || (_queue.value.queued + _queue.value.nextUp).isNotEmpty()
 
-    internal fun playColdStepFromNative(forward: Boolean) {
+    internal fun playColdStepFromNative(forward: Boolean, isCurrent: () -> Boolean = { true }) {
         main.post {
+            if (!isCurrent()) return@post
             val np = _nowPlaying.value
             val q = _queue.value
             val target = if (forward) {
@@ -2573,6 +2575,7 @@ object SongPlayer {
 
     /** [send] false: the engine has paused already (the sleep timer's fade). */
     private fun pauseSilently(send: Boolean = true) {
+        NativeAudio.notePauseRequested()
         if (YtmWebPlayback.active) { YtmWebPlayback.pause(); return }
         invalidateHandoff()
         if (LocalPlayer.active.value) { YtmDownloadRadio.pause(); LocalPlayer.pause(); return }

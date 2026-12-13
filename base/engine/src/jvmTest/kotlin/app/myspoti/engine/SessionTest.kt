@@ -993,6 +993,20 @@ class SessionTest {
         collect.cancel()
     }
 
+    @Test
+    fun another_device_taking_a_paused_session_does_not_request_replay() = runTest {
+        val rig = playing(this)
+        val seen = ArrayList<EngineEvent>()
+        val collect = launch { rig.engine.events.collect { seen += it } }
+        runCurrent()
+        rig.engine.handleDealerFrame(rig.replaceState(2, paused = true))
+        rig.engine.handlePlayerEvent(PlayerEvent.Paused(10_000))
+        rig.engine.handleDealerFrame(rig.clearState())
+        runCurrent()
+        assertNull(seen.filterIsInstance<EngineEvent.PlaybackTaken>().single().uri)
+        collect.cancel()
+    }
+
     /** The end of a list reports the song it ended on: the caller's autoplay must not depend on
      * "now", which a dealer frame taking playback away clears before the event is handled. */
     @Test
