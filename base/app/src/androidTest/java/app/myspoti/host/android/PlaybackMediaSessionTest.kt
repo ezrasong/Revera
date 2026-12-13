@@ -42,13 +42,15 @@ class PlaybackMediaSessionTest {
         try {
             val info = NowPlayingInfo("first", "First", "Artist", "Album", null, 200_000, 30_000, false)
             test.runOnMainSync { PlaybackService.update(context, info) }
-            assertEquals("First", controller.metadata.getString(MediaMetadataCompat.METADATA_KEY_TITLE))
-            assertEquals("Artist", controller.metadata.getString(MediaMetadataCompat.METADATA_KEY_ARTIST))
-            assertEquals("Album", controller.metadata.getString(MediaMetadataCompat.METADATA_KEY_ALBUM))
-            assertEquals(200_000L, controller.metadata.getLong(MediaMetadataCompat.METADATA_KEY_DURATION))
-            assertEquals(30_000L, controller.playbackState.position)
+            val metadata = checkNotNull(controller.metadata)
+            assertEquals("First", metadata.getString(MediaMetadataCompat.METADATA_KEY_TITLE))
+            assertEquals("Artist", metadata.getString(MediaMetadataCompat.METADATA_KEY_ARTIST))
+            assertEquals("Album", metadata.getString(MediaMetadataCompat.METADATA_KEY_ALBUM))
+            assertEquals(200_000L, metadata.getLong(MediaMetadataCompat.METADATA_KEY_DURATION))
+            val playback = checkNotNull(controller.playbackState)
+            assertEquals(30_000L, playback.position)
             assertNotNull(controller.sessionActivity)
-            val actions = controller.playbackState.actions
+            val actions = playback.actions
             for (action in listOf(PlaybackStateCompat.ACTION_PLAY_PAUSE, PlaybackStateCompat.ACTION_SEEK_TO,
                 PlaybackStateCompat.ACTION_SKIP_TO_NEXT, PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS)) {
                 assertTrue(actions and action != 0L)
@@ -57,11 +59,11 @@ class PlaybackMediaSessionTest {
             test.runOnMainSync {
                 PlaybackService.update(context, info.copy(id = "second", title = "Second", positionMs = 0))
             }
-            assertEquals("Second", controller.metadata.description.title.toString())
-            assertEquals(0L, controller.playbackState.position)
+            assertEquals("Second", controller.metadata?.description?.title?.toString())
+            assertEquals(0L, controller.playbackState?.position)
             test.runOnMainSync { PlaybackService.end() }
             assertNull(controller.metadata)
-            assertEquals(PlaybackStateCompat.STATE_STOPPED, controller.playbackState.state)
+            assertEquals(PlaybackStateCompat.STATE_STOPPED, controller.playbackState?.state)
         } finally {
             test.runOnMainSync { first.disconnect() }
             test.waitForIdleSync()
