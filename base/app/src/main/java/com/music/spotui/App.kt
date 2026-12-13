@@ -259,14 +259,14 @@ private fun UpdatePrompt() {
         button = res.getString(when (state) {
             com.music.spotui.data.api.AppUpdater.State.NeedsPermission -> app.myspoti.engine.R.string.update_allow
             is com.music.spotui.data.api.AppUpdater.State.Failed ->
-                if (byHand) app.myspoti.engine.R.string.sys_update_open_page else app.myspoti.engine.R.string.update_retry
+                if (byHand && r.pageUrl.isNotBlank()) app.myspoti.engine.R.string.sys_update_open_page else app.myspoti.engine.R.string.update_retry
             else -> app.myspoti.engine.R.string.version_sunsetting_dialog_cta_update
         }),
         onUpdate = {
             when {
                 busy -> Unit
                 // A release without an APK for this app, or one Android refused over it: its page.
-                r.apkUrl.isBlank() || byHand -> {
+                r.pageUrl.isNotBlank() && (r.apkUrl.isBlank() || byHand) -> {
                     updater.reset()
                     release = null
                     context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(r.pageUrl))
@@ -314,7 +314,7 @@ private fun UpdateDialog(
                 modifier = Modifier.padding(top = 18.dp),
             )
             androidx.compose.material3.Text(
-                "Revera $version", color = AppText.copy(alpha = 0.7f),
+                "${androidx.compose.ui.res.stringResource(app.myspoti.engine.R.string.brand_name)} $version", color = AppText.copy(alpha = 0.7f),
                 fontFamily = com.music.spotui.ui.theme.AppSans, fontSize = 15.sp, modifier = Modifier.padding(top = 6.dp),
             )
             // What's new (the release's CHANGELOG section), scrollable if long.

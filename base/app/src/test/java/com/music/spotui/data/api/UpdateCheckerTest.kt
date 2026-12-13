@@ -1,11 +1,31 @@
 package com.music.spotui.data.api
 
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UpdateCheckerTest {
+    @Test fun personalUpdateUsesTheSameFeedAndOrdersByAndroidVersionCode() {
+        val base = "https://updates.example.test/private/".toHttpUrl()
+        val manifest = JSONObject().put("packageName", "com.spotify.music")
+            .put("versionName", "1.1.0-originos.2").put("versionCode", 100109)
+            .put("sha256", "ab".repeat(32)).put("apkUrl", "https://other.example.test/update.apk")
+        val release = UpdateChecker.personalRelease(manifest, base, "com.spotify.music")
+        assertEquals("${base}100109.apk", release.apkUrl)
+        assertTrue(UpdateChecker.isUpdate(release, "1.1.0-originos.2", 100108))
+        assertFalse(UpdateChecker.isUpdate(release, "1.1.0-originos.1", 100109))
+        assertThrows(IllegalArgumentException::class.java) {
+            UpdateChecker.personalRelease(manifest, base, "com.apple.android.music")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            UpdateChecker.personalRelease(manifest.put("sha256", "wrong"), base, "com.spotify.music")
+        }
+    }
+
     @Test fun forgejoApkUsesDirectHostAndRejectsForeignPaths() {
         val direct = "https://dl.caruno.wtf:8443"
         val path = "/carunodev/Revera/releases/download/v1.0.8/Revera-1.0.8-ARMv8.apk"

@@ -4,10 +4,12 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import app.myspoti.engine.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -15,6 +17,8 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 /**
@@ -45,6 +49,7 @@ object AppUpdater {
     private val http by lazy {
         OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build()
     }
+    private val personalHttp by lazy { PersonalUpdateFeed.client(http.newBuilder()) }
 
     /** Android lets this app install packages (the "Install unknown apps" switch). */
     fun canInstall(context: Context): Boolean = context.packageManager.canRequestPackageInstalls()
@@ -61,17 +66,22 @@ object AppUpdater {
     suspend fun update(context: Context, release: UpdateChecker.Release) {
         val app = context.applicationContext
         if (!canInstall(app)) { _state.value = State.NeedsPermission; return }
-        _state.value = State.Downloading(-1f)
-        val apk = File(File(app.cacheDir, "updates"), "myspoti-${release.version}.apk")
+        val previous = _state.value
+        if (previous is State.Downloading || previous == State.Installing ||
+            !_state.compareAndSet(previous, State.Downloading(-1f))) return
+        val apk = File(File(app.cacheDir, "updates"), "update.apk")
         val result = runCatching {
             download(release, apk)
+            if (release.sha256 != null) verifyPersonalApk(app, release, apk)
             install(app, apk)
         }
         // The installer session holds its own copy once committed; a failed download left a partial one.
         runCatching { apk.delete() }
         result.exceptionOrNull()?.let {
-            android.util.Log.w("AppUpdater", "update failed", it)
-            _state.value = State.Failed(it.message ?: it.javaClass.simpleName)
+            if (it is kotlinx.coroutines.CancellationException) { _state.value = State.Idle; throw it }
+            val detail = if (release.sha256 == null || it is InvalidUpdate) it.message else null
+            android.util.Log.w("AppUpdater", "Update failed (${it.javaClass.simpleName})")
+            _state.value = State.Failed(detail ?: app.getString(R.string.settings_update_failed))
         }
     }
 
@@ -83,7 +93,9 @@ object AppUpdater {
     private suspend fun download(release: UpdateChecker.Release, file: File): Unit = withContext(Dispatchers.IO) {
         val dir = file.parentFile!!.apply { mkdirs() }
         dir.listFiles()?.forEach { it.delete() }
-        http.newCall(Request.Builder().url(release.apkUrl).build()).execute().use { r ->
+        val client = if (release.sha256 != null) personalHttp else http
+        val digest = release.sha256?.let { MessageDigest.getInstance("SHA-256") }
+        client.newCall(Request.Builder().url(release.apkUrl).build()).execute().use { r ->
             if (!r.isSuccessful) throw java.io.IOException("HTTP ${r.code}")
             val total = r.body.contentLength()
             if (total > MAX_APK_BYTES) throw java.io.IOException("the download is too big ($total bytes)")
@@ -96,6 +108,7 @@ object AppUpdater {
                         val n = input.read(buf)
                         if (n < 0) break
                         out.write(buf, 0, n)
+                        digest?.update(buf, 0, n)
                         done += n
                         if (done > MAX_APK_BYTES) throw java.io.IOException("the download is too big (over $MAX_APK_BYTES bytes)")
                         if (total > 0) {
@@ -107,7 +120,27 @@ object AppUpdater {
             }
             if (total > 0 && done != total) throw java.io.IOException("download cut at $done / $total bytes")
         }
+        val sha = digest?.digest()?.joinToString("") { "%02x".format(it) }
+        if (sha != release.sha256) throw InvalidUpdate("The APK checksum did not match.")
     }
+
+    private class InvalidUpdate(message: String) : IOException(message)
+
+    @Suppress("DEPRECATION")
+    private suspend fun verifyPersonalApk(context: Context, release: UpdateChecker.Release, apk: File) =
+        withContext(Dispatchers.IO) {
+            val manager = context.packageManager
+            val flags = PackageManager.GET_SIGNING_CERTIFICATES
+            val candidate = manager.getPackageArchiveInfo(apk.absolutePath, flags)
+                ?: throw InvalidUpdate("The downloaded file is not an APK.")
+            val installed = manager.getPackageInfo(context.packageName, flags)
+            val current = installed.signingInfo?.apkContentsSigners?.toSet().orEmpty()
+            val incoming = candidate.signingInfo?.apkContentsSigners?.toSet().orEmpty()
+            if (candidate.packageName != context.packageName || candidate.longVersionCode != release.versionCode ||
+                candidate.longVersionCode <= installed.longVersionCode || current.isEmpty() || incoming != current) {
+                throw InvalidUpdate("The APK does not match the installed app, signing key, or update version.")
+            }
+        }
 
     /** Streams the APK into an installer session; [StatusReceiver] gets the outcome. */
     private suspend fun install(context: Context, apk: File) = withContext(Dispatchers.IO) {

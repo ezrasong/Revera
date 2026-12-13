@@ -18,7 +18,13 @@ import java.util.concurrent.TimeUnit
  */
 object UpdateChecker {
     /** [apkUrl]: the release's signed APK; blank when the release has none (then its page opens). */
-    data class Release(val version: String, val pageUrl: String, val notes: String = "", val apkUrl: String = "")
+    data class Release(
+        val version: String, val pageUrl: String, val notes: String = "", val apkUrl: String = "",
+        val versionCode: Long = 0, val sha256: String? = null,
+    )
+
+    private val source = BuildConfig.PERSONAL_UPDATE_URL.ifEmpty { BuildConfig.UPDATE_BASE_URL }
+    private val personal = BuildConfig.PERSONAL_UPDATE_URL.isNotEmpty()
 
     /** Launch / resume check: not more often than this (releases can come several a day). */
     const val INTERVAL_MS = 3_600_000L
@@ -27,6 +33,7 @@ object UpdateChecker {
     /** After a failed automatic check (offline, rate limit), wait this long before trying again. */
     private const val RETRY_MS = 10 * 60_000L
     private val http by lazy { OkHttpClient.Builder().callTimeout(10, TimeUnit.SECONDS).addInterceptor(com.music.spotui.data.DataSaver.interceptor).build() }
+    private val personalHttp by lazy { PersonalUpdateFeed.client(http.newBuilder()) }
 
     /** Answer of [refresh]: the check always asks GitHub, whatever was cached. */
     sealed interface Outcome {
@@ -52,7 +59,7 @@ object UpdateChecker {
      * and never erases the release already known.
      */
     suspend fun check(context: Context, manual: Boolean = false): Release? = withContext(Dispatchers.IO) {
-        val repo = BuildConfig.UPDATE_BASE_URL
+        val repo = source
         if (repo.isBlank()) return@withContext null
         val prefs = context.getSharedPreferences("updates", Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
@@ -66,7 +73,7 @@ object UpdateChecker {
      * cache, and says what happened.
      */
     suspend fun refresh(context: Context): Outcome = withContext(Dispatchers.IO) {
-        val repo = BuildConfig.UPDATE_BASE_URL
+        val repo = source
         if (repo.isBlank()) return@withContext Outcome.UpToDate
         val prefs = context.getSharedPreferences("updates", Context.MODE_PRIVATE)
         val result = fetch(repo, force = true)
@@ -79,9 +86,9 @@ object UpdateChecker {
 
     private fun store(prefs: android.content.SharedPreferences, result: Fetch, now: Long) {
         val e = prefs.edit()
-        if (prefs.getString("source", null) != BuildConfig.UPDATE_BASE_URL) {
-            e.remove("version").remove("url").remove("notes").remove("apk")
-                .remove("checked_at").putString("source", BuildConfig.UPDATE_BASE_URL)
+        if (prefs.getString("source", null) != source) {
+            e.remove("version").remove("url").remove("notes").remove("apk").remove("version_code").remove("sha256")
+                .remove("checked_at").putString("source", source)
         }
         when (result) {
             // A failure keeps the last answer: "up to date" must not come from a failed request.
@@ -89,11 +96,17 @@ object UpdateChecker {
             is Fetch.Ok -> e.putLong("checked_at", now).putLong("tried_at", 0L)
                 .putString("version", result.release?.version).putString("url", result.release?.pageUrl)
                 .putString("notes", result.release?.notes).putString("apk", result.release?.apkUrl)
+                .putLong("version_code", result.release?.versionCode ?: 0)
+                .putString("sha256", result.release?.sha256)
         }
         e.apply()
     }
 
     private fun fetch(repo: String, force: Boolean): Fetch = try {
+        if (personal) fetchPersonal(repo.toHttpUrl(), force) else fetchForgejo(repo, force)
+    } catch (_: Exception) { Fetch.Err(false) }
+
+    private fun fetchForgejo(repo: String, force: Boolean): Fetch {
         // Stable builds follow "latest", which never includes pre-releases. A beta build
         // reads the list: the newest beta, compared with [isNewer].
         // Both channels read the list: the repository also carries Myspoti's releases (2.x, whose
@@ -102,7 +115,7 @@ object UpdateChecker {
         val url = "$repo/api/v1/repos/carunodev/Revera/releases?limit=20$bust"
         val request = Request.Builder().url(url).header("Accept", "application/json")
             .apply { if (force) { header("Cache-Control", "no-cache, no-store, max-age=0"); header("Pragma", "no-cache") } }.build()
-        http.newCall(request).execute().use { r ->
+        return http.newCall(request).execute().use { r ->
             if (!r.isSuccessful) return@use Fetch.Err(r.code == 429 || (r.code == 403 && r.header("x-ratelimit-remaining") == "0"))
             val text = r.body.string()
             val list = org.json.JSONArray(text).let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
@@ -111,7 +124,29 @@ object UpdateChecker {
             // A pre-release that is not a version of the app (a test build's tag) is never offered.
             Fetch.Ok(newest(list, directBase = repo))
         }
-    } catch (e: Exception) { Fetch.Err(false) }
+    }
+
+    private fun fetchPersonal(base: okhttp3.HttpUrl, force: Boolean): Fetch {
+        val request = Request.Builder().url(checkNotNull(base.resolve("latest.json")))
+            .header("Accept", "application/json")
+            .apply { if (force) header("Cache-Control", "no-cache") }.build()
+        return personalHttp.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return@use Fetch.Err(response.code == 429)
+            val body = response.body.source()
+            require(!body.request(16_385)) { "Update manifest is too large" }
+            Fetch.Ok(personalRelease(JSONObject(body.readUtf8()), base, BuildConfig.APPLICATION_ID))
+        }
+    }
+
+    internal fun personalRelease(manifest: JSONObject, base: okhttp3.HttpUrl, packageName: String): Release {
+        val version = manifest.getString("versionName")
+        val code = manifest.getLong("versionCode")
+        val sha = manifest.getString("sha256")
+        require(manifest.getString("packageName") == packageName && isVersionTag(version) && code > 0 &&
+            sha.matches(Regex("[0-9a-f]{64}"))) { "Invalid personal update manifest" }
+        return Release(version, "", apkUrl = checkNotNull(base.resolve("$code.apk")).toString(),
+            versionCode = code, sha256 = sha)
+    }
 
     /**
      * The newest release of this app and channel in [releases] (GitHub's list): a stable build takes
@@ -146,11 +181,13 @@ object UpdateChecker {
 
     /** The latest release known, if newer than this build and (unless [manual]) not dismissed. */
     private fun pending(prefs: android.content.SharedPreferences, manual: Boolean = false): Release? {
-        if (prefs.getString("source", null) != BuildConfig.UPDATE_BASE_URL) return null
+        if (prefs.getString("source", null) != source) return null
         val version = prefs.getString("version", null) ?: return null
         val url = prefs.getString("url", null) ?: return null
-        if (!manual && prefs.getString("dismissed", null) == version) return null
-        return Release(version, url, prefs.getString("notes", null).orEmpty(), prefs.getString("apk", null).orEmpty()).takeIf { isNewer(version, BuildConfig.VERSION_NAME) }
+        val release = Release(version, url, prefs.getString("notes", null).orEmpty(), prefs.getString("apk", null).orEmpty(),
+            prefs.getLong("version_code", 0), prefs.getString("sha256", null))
+        if (!manual && prefs.getString("dismissed", null) == dismissalKey(release)) return null
+        return release.takeIf { isUpdate(it, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE.toLong()) }
     }
 
     /** The ABIs a release carries one APK for, and their names in it (as app/build.gradle.kts `collectApks`). */
@@ -183,8 +220,13 @@ object UpdateChecker {
 
     fun dismiss(context: Context, release: Release) {
         context.getSharedPreferences("updates", Context.MODE_PRIVATE).edit()
-            .putString("dismissed", release.version).apply()
+            .putString("dismissed", dismissalKey(release)).apply()
     }
+
+    private fun dismissalKey(release: Release) = if (release.versionCode > 0) "code:${release.versionCode}" else release.version
+
+    internal fun isUpdate(release: Release, version: String, versionCode: Long): Boolean =
+        if (release.versionCode > 0) release.versionCode > versionCode else isNewer(release.version, version)
 
     /**
      * The release description as plain lines for the update window: the CHANGELOG section,

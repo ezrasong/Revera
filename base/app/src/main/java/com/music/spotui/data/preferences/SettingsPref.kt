@@ -498,11 +498,11 @@ object PlayerCapsulePref {
 /**
  * "Shuffle and repeat in the player" (Settings > Display, Immersive look): on, the player's
  * bottom capsule holds shuffle, repeat and devices (2.2); off, only devices, as in 2.1.0 (the
- * queue panel keeps shuffle and repeat). Off by default: the owner's call, and asked on Discord.
+ * queue panel keeps shuffle and repeat). On by default for personal builds.
  */
 object PlayerModesPref {
     private const val KEY = "immersive_player_modes"
-    var on by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, false))
+    var on by androidx.compose.runtime.mutableStateOf(prefs(com.music.spotui.di.Graph.app).getBoolean(KEY, true))
         private set
 
     fun set(c: Context, value: Boolean) {

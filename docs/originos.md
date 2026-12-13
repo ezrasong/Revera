@@ -38,7 +38,7 @@ apk=app/build/outputs/apk/release/app-release.apk
 shasum -a 256 "$apk"
 ```
 
-GitHub Actions runs JVM tests and verifies the package identities using CI test signing. Personal release signing and APK distribution remain local. In-app updates from Revera's upstream server are disabled.
+GitHub Actions runs JVM tests and verifies the package identities using CI test signing. Personal release signing and APK distribution remain local. The Spotify profile can check a private update feed when built with one.
 
 ## Install on the Vivo
 
@@ -64,6 +64,19 @@ adb devices
 $serial = Read-Host 'ADB device serial'
 .\tools\build_originos.ps1 -Identity spotify -VersionName 1.1.0-originos.2 -UpdateDevice $serial
 ```
+
+### In-app updates from the PC
+
+On a Spotify build with the private feed configured, open **Settings → About → Check for updates** and choose **Update**. Android asks for confirmation and may ask you to allow installs from Spotify ReVanced once. The PC must be online and reachable from the phone on the private network.
+
+Publish a new build from Windows with the same signing key used for the app on the phone. The script chooses a higher Android version code when you omit it.
+
+```powershell
+$feed = Join-Path $env:LOCALAPPDATA 'ReveraUpdates'
+.\tools\build_originos.ps1 -Identity spotify -VersionName 1.1.0-originos.5 -PublishTo $feed
+```
+
+The server reads `feed.json`, `certificate.pem`, and `private-key.pem` from that directory. The config holds an HTTPS `url` with a private path and the public `certificate` as base64 DER. The certificate must cover the PC's LAN address. Keep the whole directory outside Git. Start the server with `python tools/serve_personal_updates.py $feed`. If the PC address changes, reserve the old address on the LAN or configure the new address and install a bootstrap build for the new feed.
 
 ## Interoperability
 

@@ -1,4 +1,5 @@
 import java.util.Properties
+import java.net.URI
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
@@ -34,6 +35,20 @@ val appLabel = when {
     automixLab -> "Revera Mix Lab"
     originOsIdentity == "spotify" -> "Spotify ReVanced"
     else -> "Revera"
+}
+val personalUpdateUrl = providers.gradleProperty("personalUpdateUrl").orElse("").get()
+val personalUpdateCertificate = providers.gradleProperty("personalUpdateCertificate").orElse("").get()
+check(personalUpdateUrl.isEmpty() == personalUpdateCertificate.isEmpty()) {
+    "Set both personalUpdateUrl and personalUpdateCertificate for private updates."
+}
+if (personalUpdateUrl.isNotEmpty()) {
+    val url = URI(personalUpdateUrl)
+    check(originOsIdentity == "spotify" && url.scheme == "https" && url.host != null &&
+        url.userInfo == null && url.query == null && url.fragment == null &&
+        url.path.matches(Regex("/[A-Za-z0-9_-]{32,}/")) &&
+        personalUpdateCertificate.matches(Regex("[A-Za-z0-9+/]+={0,2}"))) {
+        "personalUpdateUrl must be an HTTPS directory with a private path for the Spotify profile."
+    }
 }
 val requestedAbis = providers.gradleProperty("abis").orNull ?: if (originOsPackage != null) "arm64-v8a" else null
 
@@ -78,6 +93,8 @@ android {
         versionCode = rootProject.extra["reveraVersionCode"] as Int
         versionName = version
         buildConfigField("String", "UPDATE_BASE_URL", "\"\"")
+        buildConfigField("String", "PERSONAL_UPDATE_URL", "\"$personalUpdateUrl\"")
+        buildConfigField("String", "PERSONAL_UPDATE_CERTIFICATE", "\"$personalUpdateCertificate\"")
         buildConfigField("String", "PROJECT_URL", "\"$projectUrl\"")
         buildConfigField("String", "APK_NAME", "\"$APK_NAME\"")
         val badgeServerUrl = (findProperty("badgeServerUrl") as String?) ?: System.getenv("MYSPOTI_BADGE_SERVER_URL") ?: "https://gta.caruno.wtf:8788"

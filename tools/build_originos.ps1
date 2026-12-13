@@ -4,7 +4,8 @@ param(
     [string]$VersionName = '1.1.0-originos.1',
     [int]$VersionCode = 100106,
     [string]$OutputDirectory = (Join-Path $PSScriptRoot '../artifacts'),
-    [string]$UpdateDevice
+    [string]$UpdateDevice,
+    [string]$PublishTo
 )
 
 $ErrorActionPreference = 'Stop'
@@ -23,6 +24,18 @@ if (!(Test-Path -LiteralPath $aapt) -or !(Test-Path -LiteralPath $signer)) {
 }
 $output = (New-Item -ItemType Directory -Path $OutputDirectory -Force).FullName
 $packages = @{ revera = 'app.revera.dev'; apple = 'com.apple.android.music'; luna = 'com.luna.music'; spotify = 'com.spotify.music' }
+
+if ($PublishTo) {
+    if ($Identity.Count -ne 1 -or $Identity[0] -ne 'spotify') {
+        throw 'Select -Identity spotify when publishing to the personal feed.'
+    }
+    $PublishTo = (Resolve-Path -LiteralPath $PublishTo).Path
+    $feed = Get-Content -LiteralPath (Join-Path $PublishTo 'feed.json') -Raw | ConvertFrom-Json
+    $manifestPath = Join-Path $PublishTo 'latest.json'
+    $previousCode = if (Test-Path -LiteralPath $manifestPath) {
+        (Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json).versionCode
+    } else { 0 }
+}
 
 if ($UpdateDevice) {
     if ($Identity.Count -ne 1) { throw 'Select one installed identity with -Identity when using -UpdateDevice.' }
@@ -47,12 +60,23 @@ if ($UpdateDevice) {
     }
 }
 
+if ($PublishTo) {
+    if (!$PSBoundParameters.ContainsKey('VersionCode')) {
+        $VersionCode = [Math]::Max($VersionCode, $previousCode + 1)
+    }
+    if ($VersionCode -le $previousCode) { throw "VersionCode must exceed the feed version ($previousCode)." }
+}
+
 Push-Location (Join-Path $PSScriptRoot '../base')
 try {
     foreach ($profile in $Identity) {
         $gradleArgs = @(':app:assembleRelease', "-PappVersionName=$VersionName",
             "-PappVersionCode=$VersionCode", "-PoriginOsIdentity=$profile", '-Pabis=arm64-v8a',
             '-Pkotlin.daemon.jvmargs=-Xmx4096m')
+        if ($PublishTo) {
+            $env:ORG_GRADLE_PROJECT_personalUpdateUrl = $feed.url
+            $env:ORG_GRADLE_PROJECT_personalUpdateCertificate = $feed.certificate
+        }
         & .\gradlew.bat @gradleArgs
         if ($LASTEXITCODE -ne 0) { throw "Build failed for $profile." }
 
@@ -72,6 +96,39 @@ try {
         $hash = (Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash.ToLowerInvariant()
         "$hash  $name" | Set-Content -LiteralPath "$apk.sha256" -Encoding ascii
         Write-Output "$name $hash"
+        if ($PublishTo) {
+            $publishedApk = Join-Path $PublishTo "$VersionCode.apk"
+            $tempApk = Join-Path $PublishTo "$VersionCode-$PID.tmp"
+            $tempManifest = Join-Path $PublishTo "latest-$PID.tmp"
+            $priorManifest = Join-Path $PublishTo "previous-$PID.tmp"
+            $publishLock = [IO.File]::Open((Join-Path $PublishTo 'publish.lock'), 'OpenOrCreate', 'Write', 'None')
+            try {
+                if (Test-Path -LiteralPath $manifestPath) {
+                    $published = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+                    if ($VersionCode -le $published.versionCode) { throw 'A newer update is already published.' }
+                }
+                if (Test-Path -LiteralPath $publishedApk) {
+                    if ((Get-FileHash -LiteralPath $publishedApk -Algorithm SHA256).Hash -ne $hash) {
+                        throw "An APK with version code $VersionCode already exists."
+                    }
+                } else {
+                    Copy-Item -LiteralPath $apk -Destination $tempApk
+                    [IO.File]::Move($tempApk, $publishedApk)
+                }
+                $manifest = [ordered]@{
+                    packageName = $packages[$profile]
+                    versionName = $VersionName
+                    versionCode = $VersionCode
+                    sha256 = $hash
+                } | ConvertTo-Json -Compress
+                [IO.File]::WriteAllText($tempManifest, $manifest, [Text.UTF8Encoding]::new($false))
+                if (Test-Path -LiteralPath $manifestPath) { [IO.File]::Replace($tempManifest, $manifestPath, $priorManifest) }
+                else { [IO.File]::Move($tempManifest, $manifestPath) }
+            } finally {
+                Remove-Item -LiteralPath $tempApk,$tempManifest,$priorManifest -ErrorAction SilentlyContinue
+                $publishLock.Dispose()
+            }
+        }
         if ($UpdateDevice) {
             & $adb -s $UpdateDevice install -r $apk
             if ((Get-DeviceVersionCode) -ne $VersionCode) { throw "In-place update failed for $devicePackage." }
