@@ -92,6 +92,28 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
      * its clock running over the silence; the screens stop theirs on this instead.
      */
     val stalled: StateFlow<Boolean> = _stalled
+    @Volatile private var lastProgressAt: Long? = null
+
+    /** Only counters, timings and fixed labels may leave the process in this report. */
+    fun playbackDiagnostics(): List<Pair<String, String>> = buildList {
+        val current = _state.value
+        val now = clock()
+        add("Spotify WebView" to when {
+            pageSuspect -> "unresponsive"
+            bridge.ready.value -> "ready"
+            else -> "unavailable"
+        })
+        add("Page generation" to bridge.pagesGone.toString())
+        add("Last media progress" to (lastProgressAt?.let { "${(now - it).coerceAtLeast(0)} ms ago" } ?: "none"))
+        add("Spotify playback" to when {
+            _adPlaying.value -> "advertisement"
+            current?.isBuffering == true -> "buffering"
+            _stalled.value -> "stalled"
+            current == null -> "idle"
+            current.isPaused -> "paused"
+            else -> "playing"
+        })
+    }
     @Volatile private var adSince = 0L
     @Volatile private var adPreSkippedUri: String? = null
     @Volatile private var adReloadedAt = 0L
@@ -984,6 +1006,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             val heardHere = s != null && !s.isPaused && !s.isBuffering && media != null && media.active != false
             val playingHere = heardHere && !fading
             val moved = media != null && !media.paused && kotlin.math.abs(media.time - lastMediaTime) > 0.25
+            if (moved) lastProgressAt = now
             lastMediaTime = media?.time ?: -1.0
             silentSince = if (playingHere && !moved) (if (silentSince == 0L) now else silentSince) else 0L
             // Reported: the clock counted on while nothing was heard. Still over one tick and

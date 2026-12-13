@@ -87,7 +87,7 @@ internal object SettingsSearch {
         SettingsEntry(R.string.settings_item_app_language_title, 0, "Display"),
         SettingsEntry(R.string.settings_auto_update_title, R.string.settings_auto_update_detail, "App"),
         SettingsEntry(R.string.restart_player_title, R.string.restart_player_detail, "App"),
-        SettingsEntry(R.string.diagnostic_export_title, R.string.diagnostic_export_detail, "App"),
+        SettingsEntry(R.string.playback_diagnostics, R.string.playback_diagnostics_detail, "App"),
         SettingsEntry(R.string.settings_section_playback, 0, "Playback"),
         SettingsEntry(R.string.lossless_wifi_only_title, R.string.lossless_wifi_only_detail, "Playback"),
         SettingsEntry(R.string.volume_pause_zero_title, R.string.volume_pause_zero_detail, "Playback"),

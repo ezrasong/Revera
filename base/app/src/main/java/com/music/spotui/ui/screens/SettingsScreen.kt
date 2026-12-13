@@ -614,17 +614,11 @@ fun SettingsScreen(navController: NavController) {
                 Text(stringResource(R.string.restart_player_title), color = AppText, fontSize = 16.sp)
                 Text(stringResource(R.string.restart_player_detail), color = AppMuted, fontSize = 12.sp)
             }
-            // The report a tester hands us. The engine's log is otherwise reachable only through
-            // adb logcat, which the person reporting the bug cannot run.
-            Column(
-                Modifier.fillMaxWidth().clickable {
-                    val file = runCatching { app.myspoti.host.android.DiagnosticReport.export(ctx) }.getOrNull()
-                    if (file != null) shareDiagnosticReport(ctx, file)
-                    else android.widget.Toast.makeText(ctx, ctx.getString(R.string.diagnostic_export_failed), android.widget.Toast.LENGTH_SHORT).show()
-                }.padding(horizontal = 20.dp, vertical = 10.dp),
-            ) {
-                Text(stringResource(R.string.diagnostic_export_title), color = AppText, fontSize = 16.sp)
-                Text(stringResource(R.string.diagnostic_export_detail), color = AppMuted, fontSize = 12.sp)
+            PlaybackDiagnostics { open ->
+                Column(Modifier.fillMaxWidth().clickable(onClick = open).padding(horizontal = 20.dp, vertical = 10.dp)) {
+                    Text(stringResource(R.string.playback_diagnostics), color = AppText, fontSize = 16.sp)
+                    Text(stringResource(R.string.playback_diagnostics_detail), color = AppMuted, fontSize = 12.sp)
+                }
             }
             }
             if (tab == 6) {

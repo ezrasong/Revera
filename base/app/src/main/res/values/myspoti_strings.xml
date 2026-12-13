@@ -110,6 +110,9 @@
     <string name="diagnostic_export_title">Export a diagnostic report</string>
     <string name="diagnostic_export_detail">Shares the app\'s recent log and device details</string>
     <string name="diagnostic_export_failed">Could not write the diagnostic report</string>
+    <string name="playback_diagnostics">Playback diagnostics</string>
+    <string name="playback_diagnostics_detail">Inspect playback and share a sanitized report</string>
+    <string name="playback_diagnostics_export">Export report</string>
     <string name="local_playlist_subtitle">On this device</string>
     <string name="local_playlist_new">Playlist on this device</string>
     <string name="local_added_section">Added on this device</string>

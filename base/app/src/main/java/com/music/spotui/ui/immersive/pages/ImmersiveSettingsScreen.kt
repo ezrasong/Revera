@@ -73,7 +73,7 @@ import com.music.spotui.ui.immersive.Immersive
 import com.music.spotui.ui.look.rememberReduceMotion
 import com.music.spotui.ui.navigation.Routes
 import com.music.spotui.ui.screens.installedRoute
-import com.music.spotui.ui.screens.shareDiagnosticReport
+import com.music.spotui.ui.screens.PlaybackDiagnostics
 import kotlinx.coroutines.launch
 
 /** Where the Immersive Settings are: the list of categories, one category, or a choice inside it. */
@@ -1389,14 +1389,12 @@ private fun AppPage(navController: NavController, back: () -> Unit) {
                 )
             }
             row {
-                ImmersiveGroupRow(
-                    stringResource(R.string.diagnostic_export_title), detail = stringResource(R.string.diagnostic_export_detail),
-                    onClick = {
-                        val file = runCatching { app.myspoti.host.android.DiagnosticReport.export(ctx) }.getOrNull()
-                        if (file != null) shareDiagnosticReport(ctx, file)
-                        else android.widget.Toast.makeText(ctx, ctx.getString(R.string.diagnostic_export_failed), android.widget.Toast.LENGTH_SHORT).show()
-                    },
-                )
+                PlaybackDiagnostics { open ->
+                    ImmersiveGroupRow(
+                        stringResource(R.string.playback_diagnostics), detail = stringResource(R.string.playback_diagnostics_detail),
+                        onClick = open,
+                    )
+                }
             }
         }
     }
