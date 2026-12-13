@@ -74,12 +74,35 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     /** The page's state, as [state] would be without the engine. */
     val pageState: StateFlow<PlayerState?> = _state
 
+    private data class NativePause(val cachedPage: PlayerState?, val confirmed: PlayerState)
+    @Volatile private var nativePause: NativePause? = null
+
     /** [state] made again from the page's last state and the engine's playback now. */
     private fun publish() {
+        if (playbackReset) {
+            nativePause = null
+            _shown.value = null
+            return
+        }
+        val rawPage = _state.value
         val page = if (recovery.state.phase == PlaybackRecovery.Phase.FAILED)
-            (_state.value ?: lastWithSong())?.copy(isPaused = true, isBuffering = false)
-        else _state.value
-        _shown.value = if (playbackReset) null else EngineStates.overlay(page, audio?.takeIf { engineHolds() && !it.mirrors }?.now?.value)
+            (rawPage ?: lastWithSong())?.copy(isPaused = true, isBuffering = false)
+        else rawPage
+        val native = audio?.takeIf { engineHolds() && !it.mirrors }?.now?.value
+        val shown = EngineStates.overlay(page, native)
+        val previous = nativePause
+        when {
+            !pausedByUser || remoteControl || mirroring -> nativePause = null
+            native != null && shown?.isPaused == true -> nativePause = NativePause(rawPage, shown)
+            // The native engine can lose its connection before the server receives its pause.
+            // Keep its final paused state while the page still shows the cached state of that session.
+            native == null && previous != null && (rawPage == null || rawPage === previous.cachedPage) -> {
+                _shown.value = previous.confirmed
+                return
+            }
+            else -> nativePause = null
+        }
+        _shown.value = shown
     }
 
     /** The page reported (or the player made) [s]: the page's state, and what is shown. */

@@ -161,6 +161,27 @@ class EngineStateTest {
         assertEquals("spotify:track:N", s.next?.uri)
     }
 
+    @Test fun `a native disconnect after pause cannot expose the cached playing state`() = time.test {
+        host.post("""{"type":"ready"}""")
+        engine.now.value = now("A", playing = true, positionMs = 42_000)
+        host.post(pageState(track("A"), paused = false, positionMs = 36_000))
+        waitFor("page state") { player.pageState.value?.isPaused == false }
+        player.notePauseRequested()
+        engine.now.value = now("A", playing = false, positionMs = 42_500)
+        waitFor("native pause acknowledged") { player.state.value?.isPaused == true }
+
+        engine.now.value = null
+        runCurrent()
+        assertTrue(player.state.value!!.isPaused)
+        assertEquals(42_500, player.state.value!!.positionMs)
+
+        // A fresh remote selection should take over from the cached pause.
+        player.remoteControl = true
+        host.post(pageState(track("B"), paused = false, positionMs = 4_000))
+        waitFor("new remote track") { player.state.value?.item?.uri == "spotify:track:B" }
+        assertFalse(player.state.value!!.isPaused)
+    }
+
     @Test fun `a chapter from the page replaces the native engine's previous track`() = time.test {
         host.post("""{"type":"ready"}""")
         engine.now.value = now("A", playing = true, positionMs = 42_000)
