@@ -6,6 +6,12 @@ import org.junit.Test
 class BuiltinAudioSourcesTest {
     private val ytm = BuiltinAudioSources.YTM
 
+    @Test fun pickerKeepsBundledYtmVisibleWhenDisabledOrSignedOut() {
+        assertEquals(listOf(ACCOUNT_SOURCE, ytm), BuiltinAudioSources.pickerIds(listOf(ACCOUNT_SOURCE)))
+        assertEquals(listOf(ytm), BuiltinAudioSources.pickerIds(emptyList()))
+        assertEquals(listOf("qobuz", ytm, ACCOUNT_SOURCE), BuiltinAudioSources.pickerIds(listOf("qobuz", ytm, ACCOUNT_SOURCE)))
+    }
+
     @Test fun rankKeepsExtensionRacingOnEachSideOfYtm() {
         assertEquals(listOf(listOf("a", "b"), listOf(ytm), listOf("c")),
             BuiltinAudioSources.groups(listOf("a", "b", ytm, "c", ACCOUNT_SOURCE, "ignored")))
@@ -24,5 +30,26 @@ class BuiltinAudioSourcesTest {
         val registry = Registry()
         val moved = registry.move("audio-source", listOf("a", ytm, ACCOUNT_SOURCE), ytm, -1)
         assertEquals(listOf(ytm, "a", ACCOUNT_SOURCE), moved.bySourceOrder("audio-source", "audio", listOf("a", ytm, ACCOUNT_SOURCE)) { it })
+    }
+
+    @Test fun playerRoleFollowsPrimaryAccountProvider() {
+        assertEquals(BuiltinAudioSources.PlayerRole.PRIMARY, BuiltinAudioSources.playerRole(ACCOUNT_SOURCE, "spotify"))
+        assertEquals(BuiltinAudioSources.PlayerRole.SECONDARY, BuiltinAudioSources.playerRole(ytm, "spotify"))
+
+        assertEquals(BuiltinAudioSources.PlayerRole.PRIMARY, BuiltinAudioSources.playerRole(ytm, "ytmusic"))
+        assertEquals(BuiltinAudioSources.PlayerRole.SECONDARY, BuiltinAudioSources.playerRole(ACCOUNT_SOURCE, "ytmusic"))
+
+        assertEquals(BuiltinAudioSources.PlayerRole.SECONDARY, BuiltinAudioSources.playerRole(ACCOUNT_SOURCE, "none"))
+        assertEquals(BuiltinAudioSources.PlayerRole.SECONDARY, BuiltinAudioSources.playerRole(ytm, "none"))
+        assertEquals(BuiltinAudioSources.PlayerRole.NONE, BuiltinAudioSources.playerRole("ext.a", "ytmusic"))
+
+        assertEquals(
+            listOf(ytm, ACCOUNT_SOURCE, "ext.a"),
+            BuiltinAudioSources.pickerOrder(listOf("ext.a", ACCOUNT_SOURCE, ytm), "ytmusic"),
+        )
+        assertEquals(
+            listOf(ACCOUNT_SOURCE, ytm, "ext.a"),
+            BuiltinAudioSources.pickerOrder(listOf("ext.a", ytm, ACCOUNT_SOURCE), "spotify"),
+        )
     }
 }

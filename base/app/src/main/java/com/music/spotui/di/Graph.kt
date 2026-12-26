@@ -5,6 +5,8 @@ import app.myspoti.api.account.AccountProviders
 import app.myspoti.host.android.MyspotiRuntime
 import com.music.spotui.data.api.Api
 import com.music.spotui.ui.repository.AppRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 /** Manual replacement for Spotui's Hilt graph: app-wide singletons. */
 object Graph {
@@ -17,10 +19,12 @@ object Graph {
         com.music.spotui.data.DataSaver.init(application)
         com.music.spotui.data.NetworkStatus.init(application)
         // The Spotify session: hidden Web Player + API (operation hashes refresh themselves). The page
-        // loads now only with Spotify as the music account; else at its first use (an episode, a
-        // Spotify page opened), and never while the data saver holds the network.
+        // loads now when used for the library or enabled as an audio source; otherwise at first
+        // use, and never while the data saver holds the network.
         val saver = com.music.spotui.data.DataSaver.active
-        MyspotiRuntime.start(application, loadPage = !saver && com.music.spotui.data.preferences.AccountProviderPref.id == AccountProviders.SPOTIFY, held = saver)
+        MyspotiRuntime.start(application, loadPage = !saver &&
+            (com.music.spotui.data.preferences.AccountProviderPref.id == AccountProviders.SPOTIFY ||
+                com.music.spotui.data.preferences.SpotifyAudioSourcePref.on), held = saver)
         // Metadata (searches, albums, artists) from the providers in the user's order, Spotify among them when signed in.
         com.music.spotui.data.catalog.CatalogRuntime.install()
         // The account provider other than Spotify the user chose (YouTube Music): its hidden page, once signed in.
@@ -35,6 +39,7 @@ object Graph {
         com.music.spotui.data.api.SupportReminder.init(application)
         com.music.spotui.data.api.BadgeClient.init(application)
         com.music.spotui.data.offline.OfflineStore.init(application)
+        com.music.spotui.data.local.MediaLibrary.start(application)
         com.music.spotui.data.offline.OfflineCollections.init(application)
         SongPlayer.startLibraryOutbox(application)
         com.music.spotui.data.offline.OfflineCollections.refreshAll(application)
@@ -42,8 +47,10 @@ object Graph {
         com.music.spotui.data.local.LibraryOrder.init(application)
         runCatching { com.music.spotui.data.DataSaverGlide.install(application) }
         com.music.spotui.data.offline.OfflineDownloader.resumePending()
-        // Episodes have their own queue and their own file: resumed the same way.
-        com.music.spotui.data.offline.PodcastDownloader.resumePending()
+        // Podcast pending queue reads JSON synchronously; run off the main thread.
+        MyspotiRuntime.scope.launch(Dispatchers.IO) {
+            com.music.spotui.data.offline.PodcastDownloader.resumePending()
+        }
         // Installed extensions: each enabled one loads in its own sandbox, off the main thread.
         com.music.spotui.extensions.Extensions.init(application)
         // Live Radio: its own setting and favorites file (see com.music.spotui.radio).

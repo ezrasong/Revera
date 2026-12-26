@@ -40,9 +40,10 @@ internal class DashLive(
     /** The segments being fetched: a read of one waits for that fetch instead of starting another. */
     private val loading = HashMap<Int, FutureTask<ByteArray>>()
 
-    /** Fetches the first segment ahead, so the song starts without waiting for it. */
-    fun warm() {
-        if (segmentUrls.isNotEmpty() && synchronized(lock) { cached.isEmpty() }) segment(0)
+    /** Fetches the first segment ahead, so the song starts without waiting for it; returns newly fetched bytes. */
+    fun warm(): Long {
+        if (segmentUrls.isEmpty() || synchronized(lock) { cached.isNotEmpty() }) return 0L
+        return segment(0).size.toLong()
     }
 
     /**
@@ -138,18 +139,26 @@ internal class DashLive(
             return live
         }
 
+        private val INIT_RE = Regex("\\binitialization=\"([^\"]+)\"")
+        private val MEDIA_RE = Regex("\\bmedia=\"([^\"]+)\"")
+        private val TIMESCALE_RE = Regex("\\btimescale=\"([^\"]+)\"")
+        private val START_NUM_RE = Regex("\\bstartNumber=\"([^\"]+)\"")
+        private val SEG_RE = Regex("<S\\b[^>]*/?>")
+        private val DUR_RE = Regex("\\bd=\"(\\d+)\"")
+        private val REP_RE = Regex("\\br=\"(\\d+)\"")
+
         /** A SegmentTemplate with a SegmentTimeline (`<S d= r=/>`, r repeats), absolute addresses. */
         fun parse(mpd: String): Plan? {
-            fun attr(name: String) = Regex("\\b$name=\"([^\"]+)\"").find(mpd)?.groupValues?.get(1)?.replace("&amp;", "&")
-            val init = attr("initialization") ?: return null
-            val media = attr("media") ?: return null
+            fun attr(re: Regex) = re.find(mpd)?.groupValues?.get(1)?.replace("&amp;", "&")
+            val init = attr(INIT_RE) ?: return null
+            val media = attr(MEDIA_RE) ?: return null
             if (!init.startsWith("http") || !media.startsWith("http")) return null
-            val timescale = attr("timescale")?.toLongOrNull() ?: 1L
-            val start = attr("startNumber")?.toIntOrNull() ?: 1
+            val timescale = attr(TIMESCALE_RE)?.toLongOrNull() ?: 1L
+            val start = attr(START_NUM_RE)?.toIntOrNull() ?: 1
             val durations = ArrayList<Long>()
-            for (m in Regex("<S\\b[^>]*/?>").findAll(mpd)) {
-                val d = Regex("\\bd=\"(\\d+)\"").find(m.value)?.groupValues?.get(1)?.toLongOrNull() ?: return null
-                val r = Regex("\\br=\"(\\d+)\"").find(m.value)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            for (m in SEG_RE.findAll(mpd)) {
+                val d = DUR_RE.find(m.value)?.groupValues?.get(1)?.toLongOrNull() ?: return null
+                val r = REP_RE.find(m.value)?.groupValues?.get(1)?.toIntOrNull() ?: 0
                 repeat(r + 1) { durations += d }
             }
             if (durations.isEmpty()) return null

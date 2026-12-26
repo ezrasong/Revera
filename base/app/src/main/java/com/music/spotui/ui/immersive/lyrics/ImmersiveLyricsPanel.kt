@@ -130,6 +130,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
@@ -140,7 +141,26 @@ import androidx.compose.ui.unit.Constraints
 import com.music.spotui.ui.immersive.components.ImmersiveButton
 import com.music.spotui.ui.immersive.components.immersiveClickable
 import com.music.spotui.ui.immersive.glass
+import com.music.spotui.ui.immersive.player.drawSweepBand
 import com.music.spotui.ui.components.shareLyricLines
+
+internal class BlurEffectCache {
+    private var lastRadius = Float.NaN
+    private var lastEffect: BlurEffect? = null
+
+    fun get(radius: Float): BlurEffect? {
+        if (!radius.isFinite() || radius <= 0f) {
+            lastRadius = 0f
+            lastEffect = null
+            return null
+        }
+        if (lastRadius == radius) return lastEffect
+        return BlurEffect(radius, radius, TileMode.Decal).also {
+            lastRadius = radius
+            lastEffect = it
+        }
+    }
+}
 
 /**
  * The lyrics of the playing track, inside the player: big tight type, the playing line crisp
@@ -184,28 +204,55 @@ fun ImmersiveLyricsPanel(
     if (!hold) heldKey[0] = liveKey
     val trackKey = if (hold) heldKey[0] else liveKey
     DisposableEffect(hold, blend) {
-        lyricsPosition = if (hold && blend != null) ({ blend.positionMs().coerceAtLeast(0L) }) else ({ SongPlayer.getCurrentPosition().coerceAtLeast(0L) })
+        lyricsPosition = if (hold) ({ blend.positionMs().coerceAtLeast(0L) }) else ({ SongPlayer.getCurrentPosition().coerceAtLeast(0L) })
         onDispose { lyricsPosition = { SongPlayer.getCurrentPosition().coerceAtLeast(0L) } }
     }
     val selecting by vm.selecting.collectAsState()
     val picked by vm.picked.collectAsState()
+    var sourcesOpen by remember { mutableStateOf(false) }
     // Back and closing the panel end the picking before anything else.
     androidx.activity.compose.BackHandler(enabled = selecting) { vm.stopSelecting() }
     DisposableEffect(vm) { onDispose { vm.stopSelecting() } }
+    if (sourcesOpen) com.music.spotui.ui.components.LyricsSourceSheet(onDismiss = { sourcesOpen = false }, vm = vm)
 
     when (val current = state) {
         is LyricsViewModel.State.Loading -> LyricsSkeleton(
             modifier.padding(contentPadding).padding(horizontal = Immersive.Gutter),
         )
-        is LyricsViewModel.State.NotFound -> Box(
-            modifier.padding(contentPadding).padding(horizontal = Immersive.Gutter),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = stringResource(R.string.immersive_lyrics_none),
-                style = Immersive.Headline,
-                color = Immersive.TextSecondary,
-            )
+        is LyricsViewModel.State.NotFound -> Box(modifier) {
+            val layoutDirection = LocalLayoutDirection.current
+            Box(
+                Modifier.fillMaxSize().padding(contentPadding).padding(horizontal = Immersive.Gutter),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = stringResource(R.string.immersive_lyrics_none),
+                    style = Immersive.Headline,
+                    color = Immersive.TextSecondary,
+                )
+            }
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(
+                        top = contentPadding.calculateTopPadding(),
+                        end = Immersive.Gutter + contentPadding.calculateEndPadding(layoutDirection),
+                    ),
+            ) {
+                if (onExpand != null) LyricsToggle(
+                    icon = Icons.Rounded.OpenInFull,
+                    description = stringResource(R.string.lyrics_fullscreen),
+                    on = false,
+                    onClick = onExpand,
+                )
+                LyricsToggle(
+                    icon = Icons.Rounded.SwapHoriz,
+                    description = stringResource(R.string.lyrics_other_source),
+                    on = sourcesOpen,
+                    onClick = { sourcesOpen = true },
+                )
+            }
         }
         is LyricsViewModel.State.Loaded -> {
             // A new track starts the list over: its scroll position and handover state belong to
@@ -215,7 +262,7 @@ fun ImmersiveLyricsPanel(
                     val target = com.music.spotui.ui.components.readerLanguage()
                     val canRomanize = current.lyrics.hasRomanization
                     val showTranslateButton = com.music.spotui.data.preferences.LyricsTranslateButtonPref.on
-                    val controlsVisible = !selecting && (onExpand != null || canRomanize || showTranslateButton)
+                    val controlsVisible = !selecting
                     // Other lyrics for the same song (the line-timed ones shown first, then the
                     // word-timed ones): each has its own list, opened on the line being sung, and the
                     // new one fades in over the old. Reported: the lines jumped when the words came,
@@ -234,9 +281,9 @@ fun ImmersiveLyricsPanel(
                             romanizing = LyricsRomanizationPref.on && shown.hasRomanization,
                         )
                     }
-                    // Expand the panel, then romanization when present and the Classic screen's translation,
-                    // with its language setting and its service: the lyrics are only sent when it is
-                    // tapped, including songs with verses in several languages.
+                    // Expand the panel, then romanization when present, the Classic screen's translation
+                    // (with its language setting and its service: the lyrics are only sent when it is
+                    // tapped, including songs with verses in several languages), and the lyrics source picker.
                     if (controlsVisible) {
                         val layoutDirection = LocalLayoutDirection.current
                         Column(
@@ -266,6 +313,12 @@ fun ImmersiveLyricsPanel(
                                 on = current.showTranslation,
                                 loading = current.translating && current.translationRequested,
                                 onClick = { vm.toggleTranslation(target) },
+                            )
+                            LyricsToggle(
+                                icon = Icons.Rounded.SwapHoriz,
+                                description = stringResource(R.string.lyrics_other_source),
+                                on = sourcesOpen,
+                                onClick = { sourcesOpen = true },
                             )
                         }
                     }
@@ -788,6 +841,8 @@ private fun PanelRow(
         if (selected) Color.White.copy(alpha = 0.16f) else Color.Transparent,
         tween(180), label = "lyricPicked",
     )
+    val liteGlass = com.music.spotui.ui.immersive.shell.LocalLiteGlass.current
+    val blurEffectCache = remember { BlurEffectCache() }
     val shape = Modifier
         .fillMaxWidth()
         .graphicsLayer {
@@ -810,8 +865,7 @@ private fun PanelRow(
                     )
             }
             // What Modifier.blur does, with its radius read here instead of at composition.
-            val radius = blur.value.toPx()
-            renderEffect = if (radius > 0f) BlurEffect(radius, radius, TileMode.Decal) else null
+            renderEffect = if (liteGlass) null else blurEffectCache.get(blur.value.toPx())
         }
         .clip(RoundedCornerShape(10.dp))
         .background(pickedFill)
@@ -1203,6 +1257,8 @@ private fun GapRow(
         animationSpec = tween(durationMillis = if (isActive) 400 else 350, easing = LYRIC_EASING),
         label = "gapSwell",
     )
+    val liteGlass = com.music.spotui.ui.immersive.shell.LocalLiteGlass.current
+    val gapBlurCache = remember { BlurEffectCache() }
     val instrumental = stringResource(R.string.immersive_lyrics_instrumental)
     Box(
         contentAlignment = Alignment.CenterStart,
@@ -1215,8 +1271,7 @@ private fun GapRow(
                 // Its own layer, outside the clip and the grow below: the dots blur at the full
                 // radius and the blur bleeds past the rounded rect, as a sung line's does.
                 .graphicsLayer {
-                    val radius = blur.value.toPx()
-                    renderEffect = if (radius > 0f) BlurEffect(radius, radius, TileMode.Decal) else null
+                    renderEffect = if (liteGlass) null else gapBlurCache.get(blur.value.toPx())
                 }
                 .clip(RoundedCornerShape(10.dp))
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
@@ -1271,6 +1326,9 @@ private val SKELETON_BAR = 26.dp
 private val SKELETON_LEADING = 15.dp
 private val SKELETON_BLOCK_GAP = 35.dp
 private const val SKELETON_PERIOD_MS = 1_400
+private val SkeletonBarShape = RoundedCornerShape(4.dp)
+private val SkeletonBaseColor = Color.White.copy(alpha = 0.10f)
+private val SkeletonHighlightColor = Color.White.copy(alpha = 0.26f)
 
 @Composable
 private fun LyricsSkeleton(modifier: Modifier = Modifier) {
@@ -1293,23 +1351,27 @@ private fun LyricsSkeleton(modifier: Modifier = Modifier) {
                             Modifier
                                 .fillMaxWidth(fraction)
                                 .height(SKELETON_BAR)
-                                .clip(RoundedCornerShape(4.dp))
-                                // Read in the draw block, not the body: all any bar needs per
-                                // frame is a fresh gradient.
+                                .clip(SkeletonBarShape)
                                 .drawWithCache {
                                     val full = column.toPx()
                                     val band = full * 0.45f
-                                    val startX = -band + (sweep?.value ?: 0f) * (full + band * 2)
                                     val brush = Brush.horizontalGradient(
                                         colors = listOf(
-                                            Color.White.copy(alpha = 0.10f),
-                                            Color.White.copy(alpha = 0.26f),
-                                            Color.White.copy(alpha = 0.10f),
+                                            SkeletonBaseColor,
+                                            SkeletonHighlightColor,
+                                            SkeletonBaseColor,
                                         ),
-                                        startX = startX,
-                                        endX = startX + band,
+                                        startX = 0f,
+                                        endX = band,
                                     )
-                                    onDrawBehind { drawRect(brush) }
+                                    onDrawBehind {
+                                        val s = sweep
+                                        if (s == null) {
+                                            drawRect(SkeletonBaseColor)
+                                            return@onDrawBehind
+                                        }
+                                        drawSweepBand(brush, SkeletonBaseColor, startX = -band + s.value * (full + band * 2f), bandWidth = band)
+                                    }
                                 },
                         )
                     }

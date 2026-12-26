@@ -300,10 +300,10 @@ class SandboxTest {
         val threw = runtime("myspoti.provide('status', function () { throw new Error('server down'); });", m).use { ExtensionStatus.probe(it, 3_000) }
         assertTrue(threw.live)
         assertEquals("unknown", threw.state)
-        assertTrue(threw.detail!!, threw.detail!!.contains("server down"))
+        assertTrue(threw.detail!!, threw.detail.contains("server down"))
         val late = runtime("myspoti.provide('status', function () { while (true) {} });", m).use { ExtensionStatus.probe(it, 300) }
         assertEquals("unknown", late.state)
-        assertTrue(late.detail!!, late.detail!!.contains("longer than 300 ms"))
+        assertTrue(late.detail!!, late.detail.contains("longer than 300 ms"))
         assertEquals("unknown", runtime("myspoti.provide('status', function () { return 'yes'; });", m).use { ExtensionStatus.probe(it, 3_000) }.state)
         assertEquals("unknown", runtime("myspoti.provide('status', function () { return { detail: 'no live' }; });", m).use { ExtensionStatus.probe(it, 3_000) }.state)
         // Only an explicit live: false is inactive.
@@ -484,7 +484,7 @@ class SandboxTest {
             myspoti.provide('download-source', function (t) {
               if (t.quality !== 'hi-res' || t.isrc !== 'USUM71703861') return null;
               return [ { url: 'https://cdn.example.org/a.flac', format: 'flac', bitDepth: 24, sampleRate: 96000, sizeHint: 90000000, provider: 'Example', isrcMatched: true, headers: { Referer: 'r', Cookie: 'no' } },
-                       { manifest: 'PE1QRD4=', format: 'dash-flac', bitDepth: 24 } ];
+                       { manifest: 'PE1QRC8+', format: 'dash-flac', bitDepth: 24 } ];
             });""", m).use { it.call(Hook.DOWNLOAD_SOURCE, DownloadQuery.toJson(track.copy(isrc = "USUM71703861"), "hi-res"), 3_000) }
         val files = DownloadFile.parseList(out!!)
         assertEquals(2, files.size)

@@ -31,17 +31,24 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.music.spotui.data.preferences.LiquidGlassPref
+import com.music.spotui.data.preferences.LiteGlassPref
 import com.music.spotui.ui.immersive.Immersive
 import com.music.spotui.ui.immersive.motion.ImmersiveMotion
 import com.music.spotui.ui.immersive.shell.backdrop.Backdrop
+import com.music.spotui.ui.immersive.shell.backdrop.BackdropSafeMode
+import com.music.spotui.ui.immersive.shell.backdrop.LiteGlassReason
+import com.music.spotui.ui.immersive.shell.backdrop.LiteGlassStatus
+import com.music.spotui.ui.immersive.shell.backdrop.evaluateLiteGlass
 import com.music.spotui.ui.immersive.shell.backdrop.backdrops.LayerBackdrop
 import com.music.spotui.ui.immersive.shell.backdrop.backdrops.rememberLayerBackdrop
 import com.music.spotui.ui.immersive.shell.backdrop.drawBackdrop
 import com.music.spotui.ui.immersive.shell.backdrop.effects.blur
-import com.music.spotui.ui.immersive.shell.backdrop.effects.colorControls
+import com.music.spotui.ui.immersive.shell.backdrop.effects.colorControlsColorFilter
+import com.music.spotui.ui.immersive.shell.backdrop.effects.colorFilter
 import com.music.spotui.ui.immersive.shell.backdrop.effects.lens
 import com.music.spotui.ui.immersive.shell.backdrop.highlight.Highlight
 import com.music.spotui.ui.immersive.shell.backdrop.shadow.Shadow
@@ -69,6 +76,42 @@ enum class GlassPath {
 
     /** Haze frost: below Android 12, "Remove animations" on, or the switch off. */
     FROST,
+
+    /** Lightweight translucent surfaces without multi-pass RuntimeShader or RenderEffect blur. */
+    LITE,
+}
+
+/** True while Lite Glass (reduced GPU effects) is active for the current Immersive composition. */
+val LocalLiteGlass = compositionLocalOf { false }
+
+/** Evaluates [LiteGlassStatus] against user preference, low-RAM status, and runtime failure breaker. */
+@Composable
+fun rememberLiteGlassStatus(): LiteGlassStatus {
+    val context = LocalContext.current
+    val lowRam = remember(context) { BackdropSafeMode.isLowRamDevice(context) }
+    val mode = LiteGlassPref.mode
+    val tripped = BackdropSafeMode.tripped
+    return remember(mode, lowRam, tripped) {
+        evaluateLiteGlass(mode = mode, isLowRamDevice = lowRam, renderFailureTripped = tripped)
+    }
+}
+
+/** True when the Immersive shell should bypass heavy backdrop shaders and live blurs. */
+@Composable
+fun rememberLiteGlassActive(): Boolean {
+    val status = rememberLiteGlassStatus()
+    LaunchedEffect(status) {
+        if (status.active) {
+            val why = when (status.reason) {
+                LiteGlassReason.MANUAL -> "user enabled Lite Glass"
+                LiteGlassReason.LOW_RAM -> "low-RAM device auto-detection"
+                LiteGlassReason.RENDER_FAILURE -> "repeated GPU shader/layer failures (${BackdropSafeMode.failureCount})"
+                LiteGlassReason.NONE -> "inactive"
+            }
+            AppLog.d("glass: LITE ($why)")
+        }
+    }
+    return status.active
 }
 
 /**
@@ -84,7 +127,13 @@ fun liquidGlassAvailability(): LiquidGlassAvailability {
 }
 
 /** The path for these inputs; [rememberLiquidGlassActive] logs it. */
-internal fun glassPathOf(switchOn: Boolean, availability: LiquidGlassAvailability, sdk: Int = Build.VERSION.SDK_INT): GlassPath = when {
+internal fun glassPathOf(
+    switchOn: Boolean,
+    availability: LiquidGlassAvailability,
+    sdk: Int = Build.VERSION.SDK_INT,
+    liteGlass: Boolean = false,
+): GlassPath = when {
+    liteGlass -> GlassPath.LITE
     !switchOn || availability != LiquidGlassAvailability.AVAILABLE -> GlassPath.FROST
     sdk >= Build.VERSION_CODES.TIRAMISU -> GlassPath.LENS
     else -> GlassPath.LIVE_BLUR
@@ -92,13 +141,14 @@ internal fun glassPathOf(switchOn: Boolean, availability: LiquidGlassAvailabilit
 
 /** True when the Immersive surfaces should be Liquid Glass: the switch is on and [liquidGlassAvailability] allows it. */
 @Composable
-fun rememberLiquidGlassActive(): Boolean {
+fun rememberLiquidGlassActive(liteGlass: Boolean = rememberLiteGlassActive()): Boolean {
     val availability = liquidGlassAvailability()
     val on = LiquidGlassPref.on
-    val path = glassPathOf(on, availability)
+    val path = glassPathOf(on, availability, liteGlass = liteGlass)
     // One line per change, so a diagnostic report says which glass runs and why.
-    LaunchedEffect(path, availability, on) {
+    LaunchedEffect(path, availability, on, liteGlass) {
         val why = when {
+            liteGlass -> "Lite Glass (reduced GPU effects) is active"
             !on -> "the Liquid Glass switch is off"
             availability == LiquidGlassAvailability.UNSUPPORTED -> "Android ${Build.VERSION.SDK_INT} is below 12, no RenderEffect"
             availability == LiquidGlassAvailability.REDUCED -> "Remove animations is on"
@@ -107,7 +157,7 @@ fun rememberLiquidGlassActive(): Boolean {
         }
         AppLog.d("glass: $path ($why)")
     }
-    return path != GlassPath.FROST
+    return path == GlassPath.LENS || path == GlassPath.LIVE_BLUR
 }
 
 /**
@@ -147,12 +197,28 @@ internal val GlassTint = Color(0xFF1C1C22).copy(alpha = 0.42f)
 private const val LARGE_TINT_ALPHA = 0.60f
 
 private val GlassShadow = Shadow(radius = 18.dp, color = Color.Black.copy(alpha = 0.22f))
+private val GlassShadowProvider: () -> Shadow = { GlassShadow }
 
 /** A brighter, thicker specular rim than the library's default, like iOS 26's glass edge. */
 private val GlassHighlight = Highlight(width = 0.75f.dp, alpha = 0.9f)
+private val GlassHighlightProvider: () -> Highlight = { GlassHighlight }
+
+private val RectangleShapeProvider: () -> Shape = { androidx.compose.ui.graphics.RectangleShape }
 
 /** How much the lens bulges while the glass is pressed (fraction of its refraction). */
+private const val GLASS_BRIGHTNESS = -0.03f
+private const val GLASS_SATURATION = 1.6f
+private val GlassColorFilter = colorControlsColorFilter(brightness = GLASS_BRIGHTNESS, saturation = GLASS_SATURATION)
+
 private const val PRESS_BULGE = 0.35f
+
+/** Depth threshold below which thin glass bars fold blur into the single-pass lens shader. */
+internal const val INLINE_BLUR_MAX_DEPTH = 0.35f
+
+/** Diagonal Kawase tap offset factor matching a Gaussian sigma on 0.33x downscaled backdrops. */
+internal const val INLINE_BLUR_SPREAD = 0.85f
+
+internal fun shouldUseInlineLensBlur(depth: Float): Boolean = depth.isFinite() && depth < INLINE_BLUR_MAX_DEPTH
 
 private fun mix(a: Float, b: Float, t: Float) = a + (b - a) * t
 
@@ -175,6 +241,7 @@ internal fun Modifier.immersiveLiquidGlass(
     lens: Boolean = true,
     rim: Boolean = true,
     press: (() -> Float)? = null,
+    drawEnabled: (() -> Boolean)? = null,
 ): Modifier {
     val export = LocalGlassExport.current
     val backdrop = remember(page) { PageBackdrop(page) }
@@ -187,19 +254,30 @@ internal fun Modifier.immersiveLiquidGlass(
             val k = GLASS_RESOLUTION_SCALE
             val minDp = size.minDimension / k / density
             val depth = ((minDp - THIN_DP) / (LARGE_DP - THIN_DP)).coerceIn(0f, 1f)
-            // Vibrancy, and a touch darker so a bright cover behind never washes the text out.
-            colorControls(brightness = -0.03f, saturation = 1.6f)
-            blur(mix(3.5f, 14f, depth) * density * k)
+            val blurPx = mix(3.5f, 14f, depth) * density * k
             if (bend) {
+                // Thin bars/pills fold their light blur into the lens shader (1 pass instead of 3-4 FBOs);
+                // large sheets keep the deeper chained Gaussian blur so dense text stays legible.
+                val inlineBlur = shouldUseInlineLensBlur(depth)
+                if (!inlineBlur) {
+                    blur(blurPx)
+                }
                 val bulge = 1f + PRESS_BULGE * (press?.invoke() ?: 0f)
                 val height = mix((minDp * 0.42f).coerceAtMost(22f), 30f, depth)
                 val amount = height * mix(1.7f, 1.2f, depth) * bulge
+                // Vibrancy, and a touch darker so a bright cover behind never washes the text out.
                 lens(
                     refractionHeight = height * density * k,
                     refractionAmount = amount * density * k,
                     depthEffect = true,
                     chromaticAberration = true,
+                    brightness = GLASS_BRIGHTNESS,
+                    saturation = GLASS_SATURATION,
+                    blurRadius = if (inlineBlur) blurPx * INLINE_BLUR_SPREAD else 0f,
                 )
+            } else {
+                blur(blurPx)
+                colorFilter(GlassColorFilter)
             }
         }
         block
@@ -221,16 +299,18 @@ internal fun Modifier.immersiveLiquidGlass(
             block
         }
     }
+    val shapeProvider = remember(shape) { { shape } }
     return drawBackdrop(
         backdrop = backdrop,
-        shape = { shape },
+        shape = shapeProvider,
         effects = effects,
-        highlight = if (rim) ({ GlassHighlight }) else null,
-        shadow = if (rim) ({ GlassShadow }) else null,
+        highlight = if (rim) GlassHighlightProvider else null,
+        shadow = if (rim) GlassShadowProvider else null,
         layerBlock = layerBlock,
-        onDrawSurface = surface,
         exportedBackdrop = export,
+        onDrawSurface = surface,
         backdropScale = GLASS_RESOLUTION_SCALE,
+        drawEnabled = drawEnabled,
     )
 }
 
@@ -254,7 +334,7 @@ internal fun Modifier.immersivePageFrost(page: LayerBackdrop, tint: Color, blur:
     }
     return drawBackdrop(
         backdrop = backdrop,
-        shape = { androidx.compose.ui.graphics.RectangleShape },
+        shape = RectangleShapeProvider,
         effects = effects,
         highlight = null,
         shadow = null,
@@ -287,6 +367,14 @@ internal fun rememberGlassPress(source: androidx.compose.foundation.interaction.
  */
 internal class PageBackdrop(private val page: LayerBackdrop) : Backdrop {
     override val isCoordinatesDependent: Boolean = true
+
+    override fun onAttachReader() {
+        page.onAttachReader()
+    }
+
+    override fun onDetachReader() {
+        page.onDetachReader()
+    }
 
     override fun DrawScope.drawBackdrop(
         density: Density,

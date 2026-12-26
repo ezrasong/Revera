@@ -7,13 +7,15 @@ import app.myspoti.api.PlayerState
 import app.myspoti.api.Queue
 import app.myspoti.api.Repeat
 import app.myspoti.api.Uri
-import app.myspoti.spotify.bridge.service
+import app.myspoti.engine.VolumeLevel
+import app.myspoti.spotify.bridge.MediaManifests
 import app.myspoti.spotify.bridge.Bridge
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -73,12 +75,20 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
 
     /** The page's state, as [state] would be without the engine. */
     val pageState: StateFlow<PlayerState?> = _state
+    private val volumeNormalization = MutableStateFlow<VolumeLevel?>(null)
+
+    fun setVolumeNormalization(level: VolumeLevel?) {
+        volumeNormalization.value = level
+    }
 
     private data class NativePause(val cachedPage: PlayerState?, val confirmed: PlayerState)
     @Volatile private var nativePause: NativePause? = null
 
     /** [state] made again from the page's last state and the engine's playback now. */
-    private fun publish() {
+    private var shownBy: AccountAudio? = null
+    @Volatile private var forceClockUntil = 0L
+    @Synchronized private fun publish() {
+        val owner = audio?.takeIf { engineHolds() && !it.mirrors }
         if (playbackReset) {
             nativePause = null
             _shown.value = null
@@ -88,7 +98,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         val page = if (recovery.state.phase == PlaybackRecovery.Phase.FAILED)
             (rawPage ?: lastWithSong())?.copy(isPaused = true, isBuffering = false)
         else rawPage
-        val native = audio?.takeIf { engineHolds() && !it.mirrors }?.now?.value
+        val native = owner?.now?.value
         val shown = EngineStates.overlay(page, native)
         val previous = nativePause
         when {
@@ -102,6 +112,9 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             }
             else -> nativePause = null
         }
+        val now = clock()
+        if (shownBy === owner && now >= forceClockUntil && EngineStates.redundantClockAnchor(_shown.value, shown, now)) return
+        shownBy = owner
         _shown.value = shown
     }
 
@@ -110,6 +123,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         _state.value = s
         publish()
     }
+    private val queueRevision = java.util.concurrent.atomic.AtomicLong()
     private val _queue = MutableStateFlow<Queue?>(null)
     override val queue: StateFlow<Queue?> = _queue
 
@@ -194,7 +208,6 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     @Volatile private var lastPlayRefusable = false
     /** How far down [onRefused]'s steps the current play went (0: not refused). */
     @Volatile private var refusalStep = 0
-    @Volatile private var refusalTransferring = false
     private val _refused = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     /**
      * Spotify refused a play even after the retry (free accounts in some countries can't
@@ -242,6 +255,8 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
 
     /** Audio licences Spotify refused (403) in a row, see [onLicence]. */
     private val licenceRefusals = LicenceRefusals(LICENCE_REFUSALS, LICENCE_REFUSALS_MS)
+    /** Audio licence server errors (5xx) in a row during direct playback, see [onLicence]. */
+    private val licenceServerErrors = LicenceRefusals(LICENCE_SERVER_ERRORS, LICENCE_SERVER_ERRORS_MS)
     /**
      * Spotify refuses this account its audio licences (see [LicenceRefusals]): playback was paused
      * once and the user told, and nothing is repaired (no reload, no replay, no seek: each asks for
@@ -251,6 +266,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     /** The song whose own licence was refused (a 403 before it played [PRELOAD_AFTER_MS]), and when. */
     @Volatile private var licenceRefusedUri: Uri? = null
     @Volatile private var licenceRefusedAt = 0L
+    @Volatile private var licenceServerErrorAt = 0L
     /** When the current page said "ready", and how many licence answers it has had, for the log. */
     @Volatile private var pageReadyAt = 0L
     @Volatile private var pageLicences = 0
@@ -279,22 +295,29 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             bridge.logger?.invoke("page licence #$pageLicences: $status ${url.substringAfter("widevine-license", url).take(60)} on ${s?.item?.uri ?: "nothing"}, ${if (pageReadyAt > 0) "${now - pageReadyAt} ms after ready" else "page not ready"}")
         // The page's token is stale: not a refusal of the account's licences (see PageAuth).
         if (status == 401) app.myspoti.spotify.bridge.PageAuth.unauthorized("page licence", licence = true, now = clock())
-        if (status != 403 || !LicenceRefusals.isAudio(url)) return
+        if (!LicenceRefusals.isAudio(url)) return
+        if (status in 200..299) { licenceServerErrors.reset(); return }
         // The page only mirrors a song of an extension, heard from the phone's own player: its
         // licences are not what the user hears. Nor are another device's.
         if (mirroring || remoteActive) return
-        licenceRefusedAt = now
-        // Before the song played the moment after which the next one is preloaded: its own licence.
-        licenceRefusedUri = s?.takeIf { it.positionAt(now) < PRELOAD_AFTER_MS }?.item?.uri
-        if (licenceRefusals.record(now)) refusedLicences("403 x$LICENCE_REFUSALS in ${LICENCE_REFUSALS_MS / 1000} s")
+        if (status == 403) {
+            licenceRefusedAt = now
+            // Before the song played the moment after which the next one is preloaded: its own licence.
+            licenceRefusedUri = s?.takeIf { it.positionAt(now) < PRELOAD_AFTER_MS }?.item?.uri
+            if (licenceRefusals.record(now)) refusedLicences("403 x$LICENCE_REFUSALS in ${LICENCE_REFUSALS_MS / 1000} s")
+        } else if (LicenceRefusals.isServerErrorStatus(status)) {
+            licenceServerErrorAt = now
+            if (licenceServerErrors.record(now)) refusedLicences("$status x$LICENCE_SERVER_ERRORS in ${LICENCE_SERVER_ERRORS_MS / 1000} s", serverError = true)
+        }
     }
 
     /** Pauses once, tells the user and holds every repair until they play ([licenceRefusedHold]). */
-    private fun refusedLicences(why: String) {
+    private fun refusedLicences(why: String, serverError: Boolean = false) {
         if (licenceRefusedHold) return
-        licenceRefusedHold = true
-        bridge.logger?.invoke("Spotify refuses this account's audio licences ($why): paused, no reload nor replay until the next play")
-        _licencesRefused.tryEmit(Unit)
+        licenceRefusedHold = true; skipChain.reset(); heldPausedUri = _state.value?.item?.uri; heldPauseTook = false
+        val lead = if (serverError) "Spotify audio licence server errors" else "Spotify refuses this account's audio licences"
+        bridge.logger?.invoke("$lead ($why): paused, no reload nor replay until the next play")
+        if (serverError) _skipChained.tryEmit(Unit) else _licencesRefused.tryEmit(Unit)
         scope.launch { runCatching { pause() } }
     }
 
@@ -323,7 +346,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         }
         val playing = lastTrackState?.takeIf { !pausedByUser && !it.isPaused && it.item != null }
         // Another device plays (its own device joined, this one idle), an ad or a mirror is on: their own repairs run.
-        if (playing == null || (remoteActive && pageDeviceJoined()) || mirroring || _adPlaying.value) {
+        if (playing == null || remoteControl || (remoteActive && pageDeviceJoined()) || mirroring || _adPlaying.value) {
             if (!authStalePending) bridge.logger?.invoke("page token stale ($why): the page is loaded again at the next play here")
             authStalePending = true
             return
@@ -370,8 +393,9 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         resetPause = null
         authReloads = 0
         watchWake.trySend(Unit)
+        licenceServerErrors.reset()
         if (!licenceRefusedHold) return
-        licenceRefusedHold = false
+        licenceRefusedHold = false; heldPausedUri = null; heldPauseTook = false
         bridge.logger?.invoke("played after the licences were refused: repairs back on")
     }
 
@@ -391,6 +415,25 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     private val watchWake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
 
     init {
+        scope.launch {
+            var applied: Pair<String, Double>? = null
+            combine(bridge.ready, pageState, adPlaying, volumeNormalization, MediaManifests.changes) { ready, state, ad, level, _ ->
+                val track = state?.item?.takeIf { it.kind == ItemKind.TRACK && !ad }
+                val gain = if (level != null && track != null) level.multiplier(MediaManifests.gainDb(track.uri)) else 1.0
+                ready to track?.takeIf { gain < 1.0 }?.let { it.uri to gain }
+            }.collect { (ready, target) ->
+                if (!ready) {
+                    applied = null
+                } else if (applied != target) {
+                    val sent = runCatching {
+                        bridge.call("media.normalization", buildJsonObject {
+                            if (target != null) { put("uri", target.first); put("gain", target.second) }
+                        }, timeoutMs = MEDIA_TIMEOUT_MS, quiet = true)
+                    }.isSuccess
+                    if (sent) applied = target
+                }
+            }
+        }
         scope.launch {
             bridge.events.collect { (type, payload, page) ->
                 if (page != bridge.pagesGone) return@collect
@@ -421,7 +464,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
                     val now = clock()
                     val last = lastTrackState ?: lastSong?.takeIf { now - lastSongUntil < UNLOAD_NULL_MS }
                     // Another device of the account plays (the PC): that state is its, and the phone never resumes it (#82).
-                    if (playingAtLoss == null && !remoteActive && !engineHolds()) playingAtLoss = last?.takeIf { s -> !s.isPaused && !pausedByUser && s.item != null }
+                    if (playingAtLoss == null && !remoteControl && !remoteActive && !engineHolds()) playingAtLoss = last?.takeIf { s -> !s.isPaused && !pausedByUser && s.item != null }
                         ?.let { s -> s.copy(positionMs = s.positionAt(now), timestampMs = now) }
                     if (!ownReload && playingAtLoss != null && queuedAtLoss.isEmpty()) {
                         queuedAtLoss = _queue.value?.queued.orEmpty().filter { it.kind == ItemKind.TRACK || it.kind == ItemKind.EPISODE }
@@ -463,7 +506,6 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
                                     if (lost != null && movement == moveSequence.get()) resumeAfterReload(lost)
                                 }
                                 PageRecoveryRules.PageBack.INTENT -> { awaitPageSettled(seq); playIntent() }
-                                else -> Unit
                             }
                             if (page == bridge.pagesGone && queued.isNotEmpty() && !remoteActive && !playbackReset) requeue(queued)
                         } catch (_: app.myspoti.spotify.bridge.BridgeException) {
@@ -524,7 +566,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         ownReload = true
         try {
             runCatching {
-                if (!reloadAndWait(reload)) return@runCatching
+                if (!reloadAndWait(reload) || repairsHeld() || remoteControl || remoteActive) return@runCatching
                 val seq = stateSeq
                 // The page only mirrors: the mirror plays its song again there, nothing from here.
                 if (!PageRecoveryRules.playsAfterOwnReload(mirroring)) {
@@ -535,6 +577,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
                 if (playPickAfterReload()) return@runCatching
                 if (s == null) return@runCatching
                 if (next) awaitPageSettled(seq)
+                if (repairsHeld() || pausedByUser) return@runCatching
                 // Reported (2.2.0, log seen): a song picked during the reload, then the song after
                 // the one before it, in the old list. What the user played or skipped since the
                 // reload began is theirs; a skip ([intent]) is played by what follows.
@@ -564,7 +607,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
                     if (!joined) lastPlay?.takeIf { it.third >= sent }?.let { p -> scope.launch { playWhenJoined(p, movedAt) } }
                 }
             }
-            if (!playedFromQueue && queued.isNotEmpty() && PageRecoveryRules.playsAfterOwnReload(mirroring)) runCatching { requeue(queued) }
+            if (!repairsHeld() && !playedFromQueue && queued.isNotEmpty() && PageRecoveryRules.playsAfterOwnReload(mirroring)) runCatching { requeue(queued) }
                 .onFailure { bridge.logger?.invoke("page back after a reload: the queue was not added again (${it.message})") }
         } finally {
             ownReload = false
@@ -773,7 +816,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     private suspend fun resumeAfterReload(lost: PlayerState, nextUp: List<NowPlaying>? = null) {
         if (pausedByUser || recovery.state.phase == PlaybackRecovery.Phase.FAILED) return
         val movement = moveSequence.get()
-        if (engineHolds() || remoteActive) {
+        if (engineHolds() || remoteControl || remoteActive) {
             bridge.logger?.invoke("page back after a reload: playback is held by another player, the old page song is not resumed")
             return
         }
@@ -795,7 +838,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         withTimeoutOrNull(RESTORE_WAIT_MS) { while (stateSeq == seq || _state.value?.item == null) delay(100) }
         bridge.logger?.invoke("page back after a reload: ${item.name} goes on at ${at / 1000} s")
         for (attempt in 1..RESTORE_ATTEMPTS) {
-            if (moveSequence.get() != movement || pausedByUser || engineHolds() || remoteActive ||
+            if (moveSequence.get() != movement || pausedByUser || engineHolds() || remoteControl || remoteActive ||
                 (lastPlay?.third ?: 0L) != since) return
             val s = _state.value
             if (s != null && s.item?.uri == uri && !s.isPaused) return
@@ -861,7 +904,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
      * the same when the song plays out; again when the next song changes (queue edits).
      */
     private suspend fun preloadNextSong(s: PlayerState?, media: Media?) {
-        if (!preloadNext || mirroring || s == null || s.isPaused || s.isBuffering || _adPlaying.value || media == null || media.active == false) return
+        if (!preloadNext || mirroring || engineHolds() || !bridge.ready.value || ownReload || remoteActive || s == null || s.isPaused || s.isBuffering || _adPlaying.value || media == null || media.active == false) return
         val next = s.next?.takeIf { it.kind == ItemKind.TRACK || it.kind == ItemKind.EPISODE } ?: return
         if (s.positionAt(clock()) < PRELOAD_AFTER_MS) return
         val key = "${s.item?.uri}|${next.uri}"
@@ -924,8 +967,20 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
      */
     private suspend fun watchStalls() {
         var terminalSince = 0L
-        /** This break was said once in the log: on another device, left to it. */
-        var remoteAdLogged = false
+        val adProgress = AdProgress()
+        suspend fun checkAd(now: Long, media: Media?, frozen: Boolean = false) {
+            if (!_adPlaying.value || remoteControl || remoteActive || engineHolds() || mirroring ||
+                pausedByUser || repairsHeld() || reloadUnderWay || ownReload || reloadHost == null) {
+                adProgress.reset()
+                return
+            }
+            if (!adProgress.stalled(now, media?.time)) return
+            bridge.logger?.invoke("ad break stalled: recovering the local page")
+            pickAfterReload = pickBeforeAd
+            pickBeforeAd = null
+            _adPlaying.value = false
+            reloadAndPlayOn(lastWithSong(), next = true, frozen = frozen)
+        }
         var frozenReloadAt = 0L
         /** Consecutive ticks where the page answered nothing (see FROZEN_MISSES). */
         var frozenMisses = 0
@@ -977,6 +1032,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             // Repairs held (a sign-in page open, playback limited): nothing is judged, not even a
             // silent page, which is what a sign-in page looks like from here.
             if (!bridge.ready.value || ownReload || recoveryHeld()) {
+                adProgress.reset()
                 advanceRecovery(held = true)
                 silentSince = 0L
                 frozenMisses = 0
@@ -997,6 +1053,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
                 // app in the background (seen: "freezing <renderer pid>" in the system log, then
                 // a reload every minute that could not help). Nothing is lost while paused: the
                 // page is only marked, and the next resume loads it again at once ([resume]).
+                if (_adPlaying.value) { checkAd(now, null, frozen = true); continue }
                 if (quiet) {
                     // One missed read proves little (a busy main thread misses one too), and a
                     // suspect page makes the next resume ping first: it is marked only after
@@ -1028,6 +1085,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             val media = read.getOrNull()
             lastMedia = media
             lastMediaAt = now
+            if (remoteActive && !_playsElsewhere.value && !mirroring) discardLocalRecovery()
             _playsElsewhere.value = remoteActive
             if (media != null) repeatOnRead()
             val s = _state.value
@@ -1035,27 +1093,21 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             tickCrossfade(s, media, now)
             if (localMuted && s?.item?.uri != quietUri) { quietUri = s?.item?.uri; applyQuiet() }
             if (tick % VOLUME_CHECK_TICKS == 0) guardVolume(s, media)
-            if (!_adPlaying.value) remoteAdLogged = false
             if (_adPlaying.value) {
                 notStalled()
-                if (remoteActive) {
-                    if (!remoteAdLogged) bridge.logger?.invoke("ad on another device: nothing done from here")
-                    remoteAdLogged = true
-                } else if (now - adStateAt > AD_STATE_RECHECK_MS) {
-                    // The page's state push that ends the break can be lost on the way (the events
-                    // buffer drops the oldest under a stalled main thread), leaving the screen on
-                    // "Advertisement" through the next song: the page is asked again when it has said
-                    // nothing for a while. Only a state with an item counts: one read between the ad
-                    // and the next song ("nothing plays") would end the break too soon.
+                // A lost end event can leave the ad flag on, including for a remote device.
+                if (now - adStateAt > AD_STATE_RECHECK_MS) {
+                    val seq = stateSeq
                     val asked = runCatching { bridge.call("player.state", timeoutMs = MEDIA_TIMEOUT_MS, quiet = true) as? JsonObject }.getOrNull()
+                    if (movement != moveSequence.get() || page != bridge.pagesGone || stateSeq != seq) continue
                     val st = asked?.let { playerState(it) }
-                    if (st?.item != null) onState(st)
-                    if (!_adPlaying.value) bridge.logger?.invoke("ad flag cleared: the page plays ${_state.value?.item?.name}")
-                    else if (asked != null && now - adStateAt > AD_FLAG_MAX_MS && st?.item == null) onState(st)
+                    if (st?.item != null || (asked != null && now - adStateAt > AD_FLAG_MAX_MS)) onState(st)
                 }
+                checkAd(now, media)
                 silentSince = 0L
                 continue
             }
+            adProgress.reset()
             // Another device of the account plays (Spotify Connect, the desktop app): the state is
             // its, followed and never repaired. A stall judged on its clock — "past the end" on a
             // state that came a moment late, "buffering" on its report — was answered with a seek or
@@ -1064,7 +1116,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             // to repair a stall, its device never registered, its element idle, taken for another
             // device's and left silent for 1 h 40 while the phone was the one playing).
             // The native engine too: its own player repairs its songs, never the page.
-            if ((remoteActive && pageDeviceJoined()) || engineHolds()) {
+            if (remoteControl || (remoteActive && pageDeviceJoined()) || engineHolds()) {
                 if (recovery.state.cause != null) { recovery.reset(); publish() }
                 silentSince = 0L
                 notStalled()
@@ -1095,7 +1147,8 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             val waiting = media != null && (media.paused || media.readyState in 0 until HAVE_FUTURE_DATA)
             _stalled.value = recovery.state.phase != PlaybackRecovery.Phase.FAILED &&
                 stillSince != 0L && (waiting || now - stillSince >= WATCH_TICK_MS)
-            val silent = silentSince != 0L && now - silentSince >= SILENT_MS
+            val silentThreshold = if (media != null && isActivelyBuffering(media.readyState, media.networkState, media.paused, media.error, media.keyWaits)) BUFFERING_STALL_MS else SILENT_MS
+            val silent = silentSince != 0L && now - silentSince >= silentThreshold
             val reason = s?.takeUnless { it.isBuffering }?.let { stallOf(it, now, pausedByUser) }
             // A song heard again: a reload for a stale token may be tried again from the first gap.
             if (playingHere && moved) authReloads = 0
@@ -1201,13 +1254,11 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
      * 1. the list without picking the song (an account that may not choose a track); a song sent
      *    with its place in the list is asked by that place alone instead, so the song picked
      *    still plays (reported: a song picked far down a big list started another one);
-     * 2. playback taken to this player first, then the song again (the command may have gone to
-     *    another device of the account — the official app — which a free account cannot drive);
-     * 3. the list on shuffle (an account that may only shuffle);
+     * 2. the list on shuffle, if the account only allows shuffle playback.
      * then the user is told.
      */
     private fun onRefused(late: Boolean = false, kind: String? = null) {
-        if (pausedByUser) return
+        if (pausedByUser || remoteActive || remoteControl) return
         probeDrm()
         val now = clock()
         // A command acknowledged and never delivered: the page's media element stood still for 10 s
@@ -1229,9 +1280,6 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         // A play of ours (an ad recovery, a reload restore): refused during an ad, and the steps
         // below would replay the list from its start and turn shuffle on, which nobody asked for.
         if (!lastPlayRefusable) { bridge.logger?.invoke("play refused by Spotify: not the user's, left alone"); return }
-        // The step's own transfer refused: the step is judged by the play that follows it.
-        if (refusalTransferring) return
-        // A Jam member: taking playback here (step 2) would take this account out of the Jam.
         if (inJam()) { bridge.logger?.invoke("play refused by Spotify in a Jam: left to the host"); return }
         val ctx = last.first
         var step = ++refusalStep
@@ -1242,7 +1290,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         val order = lastOrder?.takeIf { it.first == ctx }?.second
         val index = lastIndex?.takeIf { last.second != null }
         val movement = moveSequence.get()
-        fun stillCurrent() = movement == moveSequence.get() && !pausedByUser
+        fun stillCurrent() = movement == moveSequence.get() && !pausedByUser && !remoteActive && !remoteControl
         suspend fun playCtx(track: Uri?, at: Int? = null) {
             if (!stillCurrent()) return
             bridge.call("player.play", buildJsonObject {
@@ -1261,23 +1309,6 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
                 scope.launch { runCatching { playCtx(null) } }
             }
             2 -> {
-                bridge.logger?.invoke("play refused by Spotify: taking playback to this player first")
-                scope.launch {
-                    if (!stillCurrent()) return@launch
-                    refusalTransferring = true
-                    try {
-                        runCatching { bridge.service("ConnectTransferAPI", "pullToLocalDevice", JsonObject(emptyMap())) }
-                            .onFailure { bridge.logger?.invoke("transfer to this player failed: ${it.message}") }
-                        delay(REFUSAL_SETTLE_MS)
-                    } finally {
-                        refusalTransferring = false
-                    }
-                    if (!stillCurrent()) return@launch
-                    lastPlay = last.copy(third = clock())
-                    runCatching { playCtx(last.second, index) }
-                }
-            }
-            3 -> {
                 bridge.logger?.invoke("play refused by Spotify: playing the list on shuffle")
                 scope.launch {
                     if (!stillCurrent()) return@launch
@@ -1377,12 +1408,12 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
      * newest one is played. False when there is none.
      */
     private suspend fun playIntent(): Boolean {
-        if (pausedByUser) return false
+        if (pausedByUser || remoteActive || remoteControl) return false
         if (liveIntent() == null || playingIntent) return liveIntent() != null
         playingIntent = true
         try {
             repeat(INTENT_PLAYS) {
-                if (pausedByUser) return false
+                if (pausedByUser || remoteControl || remoteActive) return false
                 val i = liveIntent() ?: return true
                 val uri = i.item.uri
                 if (lastTrackState?.item?.uri == uri) { intent = null; return true }
@@ -1477,6 +1508,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
 
     fun noteUserAction() {
         appUserActedAt = clock()
+        queueRevision.incrementAndGet()
         skipChain.reset()
     }
 
@@ -1511,7 +1543,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         bridge.logger?.invoke("track change: ${from.name} -> ${to.name} (${cause.text}, left at ${TrackChanges.clock(played)} of ${TrackChanges.clock(from.durationMs)}, $list${if (playbackHeld()) ", playback held" else ""}${if (mirrored) ", mirroring" else ""})")
         // The page only mirrors a song of an extension (heard from the phone's own player): pausing
         // it would not stop what the user hears, and the mirror sends its song again.
-        if (playbackHeld() || mirrored) { skipChain.reset(); return }
+        if (playbackHeld() || licenceRefusedHold || mirrored) { skipChain.reset(); return }
         if (skipChain.record(cause, played, now)) {
             bridge.logger?.invoke("skip chain: the page moved on by itself three times in a row after a few seconds each (now on ${to.name}): paused")
             _skipChained.tryEmit(Unit)
@@ -1571,7 +1603,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         val beforeAd = lastTrackState
         val songBeforeAd = beforeAd?.item
         if (adJustEnded && wantedRepeat == Repeat.TRACK && pickBeforeAd == null && liveIntent() == null && userMoveAt < adSince &&
-            !pausedByUser && !remoteActive && !mirrored && !ownReload && bridge.ready.value &&
+            !pausedByUser && !remoteActive && !remoteControl && !mirrored && !ownReload && bridge.ready.value &&
             beforeAd != null && songBeforeAd != null && songBeforeAd.kind == ItemKind.TRACK &&
             s != null && s.item?.kind == ItemKind.TRACK && s.item?.uri != songBeforeAd.uri) {
             bridge.logger?.invoke("ad break over: repeat one, ${songBeforeAd.name} played again instead of ${s.item?.name}")
@@ -1581,7 +1613,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             }
         }
         val pick = pickBeforeAd
-        if (adJustEnded && pick != null && !PageRecoveryRules.keepsPickBeforeAd(mirroring)) {
+        if (adJustEnded && pick != null && (remoteActive || remoteControl || !PageRecoveryRules.keepsPickBeforeAd(mirroring))) {
             pickBeforeAd = null
             bridge.logger?.invoke("song picked before the ad: left to the mirror (the page only mirrors)")
         } else if (adJustEnded && pick != null && pausedByUser) {
@@ -1610,7 +1642,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
                     // With the order it was picked in: a sorted list or a smart shuffle is not the list's own.
                     val movement = moveSequence.get()
                     scope.launch {
-                        if (movement != moveSequence.get()) return@launch
+                        if (movement != moveSequence.get() || remoteActive || remoteControl) return@launch
                         runCatching { playAsked(pick.context, trackUri = pick.track, index = pick.index, positionMs = pick.positionMs, order = pick.order, origin = "pick asked again after the ad") }
                     }
                 }
@@ -1630,7 +1662,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
                 delay(AD_END_SETTLE_MS)
                 val now = _state.value
                 if (now != null && now.item?.uri == uri && now.isPaused && !pausedByUser && !_adPlaying.value && liveIntent() == null &&
-                    lastPlay?.third == playedAt && !remoteActive && !mirrored && !licenceRefusedHold) {
+                    lastPlay?.third == playedAt && !remoteActive && !remoteControl && !mirrored && !licenceRefusedHold) {
                     bridge.logger?.invoke("paused after the ad break, nobody paused: ${now.item?.name} resumed")
                     runCatching { resumePage() }
                 }
@@ -1669,11 +1701,12 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         // never took (the page kept playing for minutes): a song it settles on while held is
         // paused, once. Only until the hold's pause took (reported: "a pause before each song"
         // through the hold, every song the user played on paused again).
-        if (!playbackHeld()) { heldPausedUri = null; heldPauseTook = false }
+        val held = playbackHeld() || (licenceRefusedHold && !mirroring && !remoteActive)
+        if (!held) { heldPausedUri = null; heldPauseTook = false }
         else if (s?.item != null && s.isPaused) heldPauseTook = true
         else if (!heldPauseTook && s?.item != null && !s.isPaused && !s.isBuffering && s.item?.uri != heldPausedUri) {
             heldPausedUri = s.item?.uri
-            bridge.logger?.invoke("playback held (Spotify limiting): ${s.item?.name} paused")
+            bridge.logger?.invoke("playback held (${if (playbackHeld()) "Spotify limiting" else "audio licence errors"}): ${s.item?.name} paused")
             scope.launch { runCatching { pause() } }
         }
         val i = liveIntent() ?: run { intent = null; return }
@@ -1772,6 +1805,61 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         val s = _state.value
         // Nothing heard (paused, an ad muted): nothing to fade.
         if (s == null || s.isPaused || _adPlaying.value) { if (crossfading) runCatching { restoreLevel() }; block(); return }
+        // For normal (non-crossfade) skips: await a smooth fade-out + silence tail in the page so
+        // AAudio flushes silent PCM before the skip stops the stream (preventing hard-cut clicks),
+        // then restore volume once the track changes without running riseOnSwitch / riseWhenSongPlays.
+        if (!crossfading) {
+            val from = s.item?.uri
+            val fromPos = s.positionAt(clock())
+            fadeBack?.cancel()
+            fadeBackTo = 1.0
+            levelRamps.incrementAndGet()
+            var sent = false
+            try {
+                if (!s.isBuffering) {
+                    withTimeoutOrNull(QUICK_SKIP_FADE_MS + QUICK_SKIP_TAIL_MS + QUICK_SKIP_AWAIT_GRACE_MS) {
+                        runCatching {
+                            bridge.call(
+                                "media.ramp",
+                                buildJsonObject {
+                                    put("to", 0)
+                                    put("ms", QUICK_SKIP_FADE_MS)
+                                    put("tail", QUICK_SKIP_TAIL_MS)
+                                    put("await", true)
+                                },
+                                timeoutMs = LEVEL_TIMEOUT_MS,
+                                quiet = true
+                            )
+                        }
+                    }
+                }
+                block()
+                sent = true
+            } finally {
+                levelRamps.decrementAndGet()
+                if (sent) {
+                    fadeBack = scope.launch {
+                        withTimeoutOrNull(QUICK_SKIP_RESTORE_MAX_MS) {
+                            _state.first {
+                                it != null && (
+                                    it.item?.uri != from ||
+                                        (fromPos >= 1_500L && it.positionMs < 1_500L) ||
+                                        it.positionMs + 500L < fromPos
+                                    )
+                            }
+                        }
+                        delay(QUICK_SKIP_RESTORE_DELAY_MS)
+                        runCatching { restoreLevel() }
+                        levelHeldUntil = clock() + LEVEL_HELD_GRACE_MS
+                        fadeBackTo = null
+                    }
+                } else {
+                    fadeBackTo = null
+                    withContext(NonCancellable) { runCatching { restoreLevel() } }
+                }
+            }
+            return
+        }
         // The level as the watcher last read it: no extra round trip before the skip.
         val seen = lastMedia
         if (seen?.active == false) { if (crossfading) runCatching { restoreLevel() }; block(); return }
@@ -1995,6 +2083,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         crossfadeTimer?.cancel(); crossfadeTimer = null
         fadeBack?.cancel(); fadeBack = null
         _adPlaying.value = false; _stalled.value = false
+        queueRevision.incrementAndGet()
         _state.value = null; _queue.value = null
         publish()
         resetPause?.cancel()
@@ -2006,6 +2095,22 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
 
     /** True while the user is controlling another Spotify Connect device (e.g. PC): commands go to the page, not local AccountAudio. */
     @Volatile var remoteControl: Boolean = false
+        set(value) {
+            val changed = field != value
+            field = value
+            if (changed && value) discardLocalRecovery()
+        }
+
+    private fun discardLocalRecovery() {
+        cancelRecovery()
+        intent = null
+        pickBeforeAd = null
+        pickAfterPause = null
+        pickAfterReload = null
+        playingAtLoss = null
+        queuedAtLoss = emptyList()
+        lastPlayRefusable = false
+    }
 
     /** The native engine plays the account's songs now (not the page's element). */
     private fun engineHolds(): Boolean =
@@ -2292,6 +2397,8 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         }
     }
     override suspend fun seek(positionMs: Long) {
+        // Do not coalesce the seek acknowledgement, even for a very small seek.
+        forceClockUntil = clock() + 2_000L
         outside()?.let { a -> a.seek(positionMs); return }
         endCrossfade(restore = true); command("player.seek", buildJsonObject { put("positionMs", positionMs) })
     }
@@ -2304,15 +2411,13 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         outside()?.let { a -> a.next(); return }
         val movedAt = moveSequence.get()
         val from = lastWithSong()?.takeIf { it.next != null }?.item?.uri
+        if (remoteControl || remoteActive) { intent = null; command("player.next", timeoutMs = SKIP_COMMAND_TIMEOUT_MS, movement = movedAt); return }
         if (skipsHeld) { stepIntent(1); watchSkip(movedAt, from); return }
-        // Another device plays: a play by name pulls the sound back to the phone (reported), only the
-        // plain skip reaches that device, however long it takes to report the next song.
-        val elsewhere = remoteActive
         // Remembered: should the page go into an ad break instead, this song comes after it.
         val base = lastWithSong()
         val after = base?.next?.takeIf { it.kind == ItemKind.TRACK || it.kind == ItemKind.EPISODE }
-        if (!elsewhere && after != null && base.item?.kind != ItemKind.AD) intent = Intent(base.contextUri, after, base.item?.uri, clock())
-        val sent = intent.takeUnless { elsewhere }
+        intent = if (after != null && base.item?.kind != ItemKind.AD) Intent(base.contextUri, after, base.item?.uri, clock()) else null
+        val sent = intent
         try {
             withFade { command("player.next", timeoutMs = SKIP_COMMAND_TIMEOUT_MS, movement = movedAt) }
         } catch (e: app.myspoti.spotify.bridge.BridgeException) {
@@ -2360,7 +2465,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
 
     /** The page is still on [from] (or reports nothing) after the skip, and nothing else explains it. */
     private fun skipStuck(movedAt: Long, from: Uri): Boolean {
-        if (moveSequence.get() != movedAt || pausedByUser || _adPlaying.value || remoteActive || outside() != null || repairsHeld()) return false
+        if (moveSequence.get() != movedAt || pausedByUser || _adPlaying.value || remoteControl || remoteActive || outside() != null || repairsHeld()) return false
         val uri = lastTrackState?.item?.uri
         return uri == null || uri == from
     }
@@ -2393,12 +2498,16 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         userMoveAt = clock()
         userPlays()
         outside()?.let { a -> a.previous(); return }
+        if (remoteControl || remoteActive) { intent = null; command("player.previous", timeoutMs = SKIP_COMMAND_TIMEOUT_MS, movement = moveSequence.get()); return }
         if (skipsHeld) { stepIntent(-1); return }
         intent = null
         val movement = moveSequence.get()
         withFade {
             if (movement != moveSequence.get()) return@withFade
             val s = _state.value
+            val position = s?.positionAt(clock()) ?: 0L
+            val previous = s?.previous?.takeIf { it.kind == ItemKind.TRACK }?.uri
+            val ctx = s?.contextUri
             try {
                 command("player.previous", timeoutMs = SKIP_COMMAND_TIMEOUT_MS, movement = movement)
             } catch (e: app.myspoti.spotify.bridge.BridgeException) {
@@ -2406,17 +2515,26 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
                 // Refused because of an ad or a reload: kept for after it, never a seek (that
                 // restarted the ad).
                 if (heldError(e, s?.restrictions?.canSkipPrevious == true)) { stepIntent(-1); return@withFade }
-                if (e.message.orEmpty().startsWith("timeout")) throw e
-                // Refused by the page (a restriction on the account or the context): the song
-                // starts over, or the one before plays, as the button would have done.
-                val pos = s?.positionAt(clock()) ?: 0L
-                val before = s?.previous?.takeIf { it.kind == ItemKind.TRACK }?.uri
-                val ctx = s?.contextUri
-                bridge.logger?.invoke("previous refused (${e.message}): ${if (pos > 3_000 || before == null || ctx == null) "song restarted" else "song before played"}")
-                if (pos > 3_000 || before == null || ctx == null) seek(0) else playNow(ctx, trackUri = before, order = lastOrder?.takeIf { it.first == ctx }?.second, origin = "previous refused")
+                if (!e.message.orEmpty().startsWith("timeout")) {
+                    if (position > 3_000 || previous == null || ctx == null) seek(0)
+                    else playNow(ctx, trackUri = previous, order = lastOrder?.takeIf { it.first == ctx }?.second, origin = "previous refused")
+                    return@withFade
+                }
+            }
+            // A successful reply can still leave the old song playing. Only retry a known
+            // previous track, never the normal restart (>3s) or a changed device/queue.
+            val from = s?.item?.uri ?: return@withFade
+            if (position > 3_000 || previous == null || ctx == null || movement != moveSequence.get()) return@withFade
+            skipWatch = scope.launch {
+                delay(NEXT_LOST_MS)
+                val now = lastTrackState
+                if (now?.contextUri != ctx || now.isBuffering || now.isPaused || !sameQueueAnchor(s.item, now.item) ||
+                    !skipStuck(movement, from) || skipsHeld) return@launch
+                runCatching { playNow(ctx, trackUri = previous, order = lastOrder?.takeIf { it.first == ctx }?.second, origin = "previous lost") }
             }
         }
     }
+
     /** A shuffle setting the page refused (during an ad), and when: set again once the ad is over. */
     @Volatile private var shufflePending: Pair<Boolean, Long>? = null
 
@@ -2531,16 +2649,18 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     }
 
     override suspend fun addToQueue(uris: List<Uri>) {
+        queueRevision.incrementAndGet()
         bridge.call("queue.add", buildJsonObject { putJsonArray("uris") { uris.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } } })
     }
 
     override suspend fun removeFromQueue(items: List<NowPlaying>) {
+        queueRevision.incrementAndGet()
         bridge.call("queue.remove", buildJsonObject {
             putJsonArray("items") { items.forEach { add(ref(it)) } }
         })
     }
 
-    override suspend fun clearQueue() { bridge.call("queue.clear") }
+    override suspend fun clearQueue() { queueRevision.incrementAndGet(); bridge.call("queue.clear") }
 
     private fun ref(item: NowPlaying) = buildJsonObject { put("uri", item.uri); item.uid?.let { put("uid", it) } }
 
@@ -2562,6 +2682,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             if (skipped.isSuccess) return
         }
         val base = lastWithSong()
+        if (remoteControl || remoteActive) { intent = null; command("queue.skipTo", ref(item), movement = moveSequence.get()); return }
         if (skipsHeld) { setIntent(base?.contextUri, item, base?.item?.uri); return }
         if (base?.item?.kind != ItemKind.AD) intent = Intent(base?.contextUri, item, base?.item?.uri, clock())
         val movement = moveSequence.get()
@@ -2581,6 +2702,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     }
 
     override suspend fun insertInQueue(uris: List<Uri>, before: NowPlaying) {
+        queueRevision.incrementAndGet()
         bridge.call("queue.insert", buildJsonObject {
             putJsonArray("uris") { uris.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } }
             put("before", ref(before))
@@ -2588,6 +2710,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     }
 
     override suspend fun moveInQueue(item: NowPlaying, target: NowPlaying, after: Boolean) {
+        queueRevision.incrementAndGet()
         bridge.call("queue.reorder", buildJsonObject {
             putJsonArray("items") { add(ref(item)) }
             put(if (after) "after" else "before", ref(target))
@@ -2647,10 +2770,21 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     val streamingLevel: String get() = if (mirroring) MIRROR_QUALITY else audioQuality
 
     /** What the page plays now: bitrate (bit/s, 0 = unknown) and codec ("audio/mp4; codecs=…"). */
-    suspend fun audioInfo(): Pair<Int, String> = runCatching {
-        val o = bridge.call("player.audioInfo") as? JsonObject ?: return@runCatching 0 to ""
-        (o["bitrate"]?.jsonPrimitive?.content?.toDoubleOrNull()?.toInt() ?: 0) to (o["mime"]?.jsonPrimitive?.content.orEmpty())
-    }.getOrDefault(0 to "")
+    suspend fun audioInfo(expectedUri: String? = _shown.value?.item?.uri): Pair<Int, String> {
+        if (expectedUri.isNullOrBlank()) return 0 to ""
+        val native = audio?.takeIf { it.on && it.holdsPlayback && !it.mirrors && !mirroring }
+        if (native != null) {
+            val n = native.now?.value
+            return if (n?.uri == expectedUri && n.bitrate > 0 && n.codec.isNotBlank()) n.bitrate to n.codec else 0 to ""
+        }
+        if (!bridge.ready.value || _shown.value?.item?.uri != expectedUri) return 0 to ""
+        return try {
+            val o = bridge.call("player.audioInfo", quiet = true) as? JsonObject ?: return 0 to ""
+            if (_shown.value?.item?.uri != expectedUri || audio?.let { it.on && it.holdsPlayback && !it.mirrors } == true) return 0 to ""
+            (o["bitrate"]?.jsonPrimitive?.content?.toDoubleOrNull()?.toInt() ?: 0) to (o["mime"]?.jsonPrimitive?.content.orEmpty())
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { 0 to "" }
+    }
 
     private suspend fun applyAudioQuality() {
         val level = streamingLevel
@@ -2660,9 +2794,14 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
 
     /** Read only the page queue, without reconciling playback from the page's player state. */
     suspend fun readQueue(): Queue? {
-        if (playbackReset) return null
+        if (playbackReset || !bridge.ready.value) return null
+        val before = _state.value?.item
+        val revision = queueRevision.get()
+        val generation = bridge.pagesGone
         val result = queue(bridge.call("player.queue", quiet = true))
-        return result.takeUnless { playbackReset }
+        val after = _state.value?.item
+        return result.takeUnless { playbackReset || generation != bridge.pagesGone ||
+            revision != queueRevision.get() || !sameQueueAnchor(before, after) }
     }
 
     /**
@@ -2673,13 +2812,20 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     private fun publishQueue(q: Queue?) {
         val clean = q?.copy(nextUp = q.nextUp.filter { it.kind != ItemKind.AD }) ?: return
         if ((ownReload || queuedAtLoss.isNotEmpty()) && PageRecoveryRules.isBlankQueue(clean)) return
-        _queue.value = clean
+        if (_queue.value != clean) {
+            queueRevision.incrementAndGet()
+            _queue.value = clean
+        }
     }
 
     /** Pulls the state once, e.g. right after the bridge is ready. */
     suspend fun refresh() {
-        if (playbackReset) return
-        onState(playerState(bridge.call("player.state") as? JsonObject))
+        if (playbackReset || !bridge.ready.value) return
+        val generation = bridge.pagesGone
+        val seq = stateSeq
+        val snapshot = playerState(bridge.call("player.state") as? JsonObject)
+        if (playbackReset || generation != bridge.pagesGone) return
+        if (stateSeq == seq) onState(snapshot)
         publishQueue(readQueue())
     }
 
@@ -2688,159 +2834,46 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
      * device plays): the queue is the heavy half, tens of KB of JSON read for nothing every time.
      */
     suspend fun refreshState() {
-        if (playbackReset) return
+        if (playbackReset || !bridge.ready.value) return
         val before = _state.value?.item?.uri
-        onState(playerState(bridge.call("player.state", quiet = true) as? JsonObject))
+        val generation = bridge.pagesGone
+        val seq = stateSeq
+        val snapshot = playerState(bridge.call("player.state", quiet = true) as? JsonObject)
+        if (playbackReset || generation != bridge.pagesGone) return
+        if (stateSeq == seq) onState(snapshot)
         if (_state.value?.item?.uri != before) publishQueue(readQueue())
     }
 
     companion object {
-        private const val SKIP_COMMAND_TIMEOUT_MS = 3_500L
         /**
          * An ad break the page has said nothing about for that long is over (its end was lost):
          * longer than any break seen (two 30 s ads), shorter than a song.
          */
         const val AD_FLAG_MAX_MS = 75_000L
-        /** A reloaded page reports its restored state within that long. */
-        const val RESTORE_WAIT_MS = 6_000L
-        /** After a play on a new page, how long its queue is given to be reported before the user's is added again. */
-        const val REQUEUE_WAIT_MS = 2_000L
-        /** How long a play on a new page waits for its device to join Spotify Connect (see [awaitDeviceJoined]). */
-        const val JOIN_WAIT_MS = 5_000L
-        /** How long after a play on a new page its DEVICE_NOT_FOUND is waited for (seen 0.5 s after). */
-        const val DEVICE_LOST_WAIT_MS = 3_000L
-        /** A page going away reports "nothing plays" that long before it is gone, at most. */
-        const val UNLOAD_NULL_MS = 5_000L
-        /** Two kinds of command refused within this: the account is refused everything. */
-        const val REFUSED_KINDS_MS = 120_000L
-        /** The "refused everything" message, at most once in this. */
-        const val REFUSED_TOLD_GAP_MS = 30_000L
-        /** Errors of a page not able to take a command yet (see [command]). */
-        val TRANSIENT = listOf("No such device", "not ready", "page reloaded", "local player is disabled")
-        /** Refusals of a page being reloaded: a skip is then held (see [Intent]). */
-        val RELOADING = listOf("local player is disabled", "not ready", "page reloaded")
-        /** A held skip is forgotten after that long (an ad break and a reload fit in it). */
-        const val INTENT_MAX_MS = 90_000L
-        /** The intent is asked for at most that often. */
-        const val INTENT_REPLAY_MS = 4_000L
-        /** Plays of the intent at most, after an ad or a reload. */
-        const val INTENT_PLAYS = 3
-        const val COMMAND_RETRIES = 3
-        const val COMMAND_RETRY_MS = 700L
-        const val READY_WAIT_MS = 30_000L
-        /** After a reload, the song is asked for again that many times at most. */
-        const val RESTORE_ATTEMPTS = 3
-        /** A restore that has not started the song by then is tried again. */
-        const val RESTORE_CHECK_MS = 5_000L
-        const val RESTORE_GAP_MS = 1_500L
-        /** The media element read each tick; a page that cannot answer that fast is pinged. */
-        const val MEDIA_TIMEOUT_MS = 3_000L
-        const val LEVEL_TIMEOUT_MS = 3_000L
-        /** A song the page says it plays here while its media element stands still that long. */
-        const val SILENT_MS = 6_000L
         /** A licence answered 401 this recently makes a silent stall a stale token's (see [staleTokenStall]). */
         const val STALE_LICENCE_MS = 120_000L
-        /** The first gap between two reloads for a stale token (see [authReloadGap]). */
-        const val AUTH_RELOAD_GAP_MS = 60_000L
         const val AUTH_RELOAD_MAX_GAP_MS = 10 * 60_000L
-        /** How long a play on a new page whose device has not joined waits for it before the page is loaded again. */
-        const val UNJOINED_WAIT_MS = 20_000L
-        /** Loads again for a page whose device never joined, before it is left to the next play. */
-        const val UNJOINED_RELOADS = 2
-        /** A play sent to a page whose device joined later than this is not sent again. */
-        const val UNJOINED_REPLAY_MS = 10 * 60_000L
-        const val SILENT = "silent"
-        /** HTMLMediaElement.HAVE_FUTURE_DATA: below it, the element cannot play on. */
-        const val HAVE_FUTURE_DATA = 3
-        /** The next song is preloaded once the current one has played that long. */
-        const val PRELOAD_AFTER_MS = 2_000L
-        /** Licence answers of each page logged with what they were for (see [onLicence]). */
-        const val PAGE_LICENCES_LOGGED = 3
-        /** Licences refused within [LICENCE_REFUSALS_MS] that stop playback (see [LicenceRefusals]). */
-        const val LICENCE_REFUSALS = 3
-        const val LICENCE_REFUSALS_MS = 10_000L
-        /**
-         * Volume steps of the fade before a skip, [FADE_OUT_STEP_MS] apart: about 220 ms down to
-         * -40 dB in even decibel steps, which the ear hears as one smooth bow-out. The 36 ms
-         * three-step fade before it sounded like a cut. The command goes out while it runs, so
-         * the next song is not delayed by it.
-         */
-        // Never 0: Chromium pauses a hidden page's media that (re)starts at volume 0 (a
-        // "previous" that restarts the song stayed paused); the bridge keeps a floor.
-        val FADE_OUT_STEPS: List<Double> = (1..13).map { Math.pow(10.0, -40.0 * it / 13 / 20) } + 0.002
-        const val FADE_OUT_STEP_MS = 16L
-        /**
-         * The way back on the next song, from its first sound: only enough not to click, it is
-         * the song's start.
-         */
-        const val SKIP_RISE_MS = 80L
         /**
          * A skip's command goes out this long after its fade began (the page changes song a few ms
          * after it), so the old song is cut at about -25 dB, not -6. This is the latency a skip pays.
          */
         const val SKIP_HOLD_MS = 120L
-        /** A crossfade already below this share of the target level has nothing left to fade before a skip. */
-        const val SKIP_HOLD_LEVEL = 0.1
-        /** The volume guard keeps off this much longer after a ramp of ours, for a media read taken during it. */
-        const val LEVEL_HELD_GRACE_MS = 400L
+        /** Smooth fade-out on normal skips so AAudio stops on silence instead of a hard PCM cut. */
+        const val QUICK_SKIP_FADE_MS = 24L
+        /** Silence hold after the fade-out reaches SILENT so Chromium flushes silent PCM into AAudio. */
+        const val QUICK_SKIP_TAIL_MS = 12L
+        /** Timeout grace above fade + tail so an unresponsive page never stalls a skip. */
+        const val QUICK_SKIP_AWAIT_GRACE_MS = 24L
+        /** Brief delay after track-change state so the old element empties before restoring volume. */
+        const val QUICK_SKIP_RESTORE_DELAY_MS = 12L
         /** All fade levels, for the floor check. */
         val FADE_STEPS = FADE_OUT_STEPS
-        /**
-         * The page holds the sound through a change of song at most this long (see [fade]): a skip
-         * the page never answers, a next song that never starts. [riseWhenSongPlays] brings it up sooner.
-         */
-        const val SWITCH_HOLD_MAX_MS = 12_000L
-        /** A next song still buffering after this is brought up anyway (see [riseWhenSongPlays]). */
-        const val SWITCH_BUFFER_MAX_MS = 8_000L
         /** The next song plays, and the page has not brought it up itself after this: brought up from here. */
         const val SWITCH_GRACE_MS = 1_000L
-        const val FADE_STEP_MS = 12L
         /** A skip the page reports no next song for in that long was lost: the song before is heard again. */
         const val FADE_BACK_MAX_MS = 2_500L
-        /** Crossfade: the setting's range (seconds, 0 = off). */
-        const val CROSSFADE_MAX_SECONDS = 12
-        /**
-         * Where a crossfade's ramp down ends, as a share of the page player's own level. Not 0:
-         * the page keeps a floor on the element (see [FADE_STEPS]), and a media element set to 0
-         * is paused by Chromium.
-         */
-        const val CROSSFADE_FLOOR = 0.02
-        /** The floor the bridge itself keeps on a media element. */
-        const val CROSSFADE_SILENT = 0.001
-        /** One ramp step per that many ms; the page runs them itself (see [fade]). */
-        private const val CROSSFADE_STEP_MS = 100L
-        /** A 12 s ramp at 100 ms a step; more steps would not be heard. */
-        private const val CROSSFADE_MAX_STEPS = 60
-        /**
-         * How long after the ramp was due the level is put back whatever the page did: a song
-         * that stalled, a state lost in a reload, a repeated track. A volume left down is the
-         * failure a user cannot work around.
-         */
-        const val CROSSFADE_FAILSAFE_MS = 6_000L
-        /** The next song's ramp up: short, it is already playing. Ends on the own level. */
-        /** The song after a crossfade rises back to its level in this long. */
-        const val CROSSFADE_IN_MS = 600L
-        /** Play commands: the page answers within a few seconds or not at all. */
-        const val PLAY_TIMEOUT_MS = 10_000L
-        /** A refusal that long after a play belongs to it. */
-        const val REFUSED_WINDOW_MS = 5_000L
-        const val JAM_LIST_PREFIX = "spotify:list:jam-list:"
-        /** A play that leaves the page's repeat mode other than the user's: set again if it shows within this long. */
-        const val REPEAT_RESTORE_MS = 20_000L
-        /** An acknowledged command that never played is told 10 s after it was sent. */
-        const val LATE_REFUSED_WINDOW_MS = 25_000L
-        /** An ad starting this soon after a song is picked came in its place. */
-        const val PICK_AD_MS = 8_000L
-        /** After this the user has moved on: a pick is no longer replayed after its ad. */
         /** After an ad break, a pause nobody asked for is undone once the page's state has settled this long. */
         const val AD_END_SETTLE_MS = 1_200L
-        const val PICK_REPLAY_MS = 120_000L
-        /** How long a resume waits for a page that went silent while paused before loading it again. */
-        const val RESUME_PING_MS = 1_500L
-        /** A resumed song rises from silence to its level in this long, along the ear's curve. */
-        const val RISE_MS = 500L
-        /** How long the rise waits for sound before the level simply comes back. */
-        const val RISE_WAIT_MS = 4_000L
         /** A pause first lowers the sound to silence in this long, along the same curve. */
         const val PAUSE_MS = 160L
         /** A plain skip still on its song after this: the page lost it. */
@@ -2849,42 +2882,9 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         const val SKIP_WATCH_MS = 7_000L
         /** Still there after this more: the page is loaded again. */
         const val SKIP_REPLAY_MS = 6_000L
-        /** A skip held by an ad or a reload is given this long to end before the watch judges it. */
-        const val SKIP_HELD_MAX_MS = 30_000L
-        /** After the refusal fallback's transfer, before the song is asked again. */
-        const val REFUSAL_SETTLE_MS = 600L
-        /** Never two "frozen page" reloads closer than that. */
-        const val FROZEN_RELOAD_GAP_MS = 60_000L
-        /**
-         * Consecutive silent ticks before the page is called dead and reloaded. One miss is not
-         * enough: a busy main thread looks exactly like a frozen page for a couple of seconds, and
-         * the reload that followed was itself the interruption the user complained about.
-         */
-        private const val FROZEN_MISSES = 2
-        /** The volume is checked every that many ticks. */
-        const val VOLUME_CHECK_TICKS = 3
-        const val STUCK_MS = 8_000L
-        /** A song over with nothing after it: the next song, quickly. */
-        const val END_STUCK_MS = 1_000L
-        private const val WATCH_TICK_MS = 2_000L
-        /** The page's lowest streaming level (24 kbit/s), used while it only mirrors (see [setMirroring]). */
-        const val MIRROR_QUALITY = "low"
-        /** Nothing plays: the watcher looks only this often, or when the page pushes a state (see [watchStalls]). */
-        private const val WATCH_IDLE_TICK_MS = 60_000L
-        /** Another device of the account plays: the same, a little more often (its end of song, a transfer back missed). */
-        private const val WATCH_ELSEWHERE_TICK_MS = 30_000L
-        /** The watcher's look while the page only mirrors an extension's song (it was every 2 s). */
-        private const val WATCH_MIRROR_TICK_MS = 10_000L
-        /** After a pushed state woke the watcher, before it looks (a resumed element has moved by then). */
-        private const val WAKE_SETTLE_MS = 400L
-        /** A page not heard from for this long is pinged before a resume (see [resumePage]). */
-        private const val RESUME_UNHEARD_MS = 10_000L
-        /** The shortest look when a stall is due: the media element still moves visibly in it (over 0.25 s). */
-        private const val DUE_TICK_MIN_MS = 500L
-        /** Buffering longer than this on one song is a stall, not a slow network. */
-        const val BUFFERING_STALL_MS = 25_000L
-        /** An ad break the page has said nothing about for this long is read again (see [watchStalls]). */
-        const val AD_STATE_RECHECK_MS = 4_000L
+        /** True when the media element is actively loading chunks over a slow network rather than stalled silently. */
+        internal fun isActivelyBuffering(readyState: Int, networkState: Int, paused: Boolean, error: String?, keyWaits: Int): Boolean =
+            !paused && error == null && keyWaits <= 0 && readyState in 0 until HAVE_FUTURE_DATA && networkState == NETWORK_LOADING
 
         /**
          * What a song or episode stuck at its end moves on to: the next playable item. B11: an
@@ -2897,6 +2897,9 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         }
 
         fun onwardTarget(s: PlayerState, nextUp: List<NowPlaying>): String? = onwardItem(s, nextUp)?.uri
+
+        internal fun sameQueueAnchor(before: NowPlaying?, after: NowPlaying?): Boolean =
+            before?.uri == after?.uri && before?.uid == after?.uid
 
         /**
          * Why [s] looks stalled at [now], or null. A song is stalled when its clock ran past

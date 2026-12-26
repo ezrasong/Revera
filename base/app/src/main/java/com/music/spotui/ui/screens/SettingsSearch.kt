@@ -8,7 +8,7 @@ internal class SettingsEntry(val title: Int, val detail: Int, val place: String)
 /**
  * What the search button of Settings looks through, in both looks: the rows of every page, by
  * their title and description in the app's language. A hit opens the page (Immersive: a
- * `SettingsPage` name) or the tab (Classic: its index, or `transitions`, `wallpaper` or `themes` for those pages) it is on.
+ * `SettingsPage` name) or the Classic tab index or subpage name.
  * Kept by hand with the pages: a row added to a page is added here too.
  */
 internal object SettingsSearch {
@@ -17,9 +17,10 @@ internal object SettingsSearch {
         SettingsEntry(R.string.settings_transitions_title, R.string.settings_transitions_detail, "Crossfade"),
         SettingsEntry(R.string.accounts_title, 0, "Accounts"),
         SettingsEntry(R.string.settings_account_provider_title, R.string.settings_account_provider_detail, "Accounts"),
-        SettingsEntry(R.string.extensions_title, R.string.extensions_row_detail, "Sources"),
+        SettingsEntry(R.string.extensions_title, R.string.extensions_row_detail, "Root"),
         SettingsEntry(R.string.settings_autoplay_title, R.string.settings_autoplay_detail, "Playback"),
         SettingsEntry(R.string.ytm_continue_after_playlist_title, R.string.ytm_continue_after_playlist_detail, "Playback"),
+        SettingsEntry(R.string.settings_normalize_volume_title, R.string.settings_normalize_volume_detail, "NormalizeVolume"),
         SettingsEntry(R.string.settings_release_notify, R.string.settings_release_notify_detail, "Library"),
         SettingsEntry(R.string.myspoti_shuffle_title, R.string.myspoti_shuffle_detail, "Playback"),
         SettingsEntry(R.string.equalizer_title, R.string.equalizer_settings_detail, "Playback"),
@@ -51,7 +52,9 @@ internal object SettingsSearch {
         SettingsEntry(R.string.settings_automix_mobile_data, R.string.settings_automix_mobile_data_detail, "Crossfade"),
         SettingsEntry(R.string.settings_automix_cache, 0, "Crossfade"),
         SettingsEntry(R.string.downloads_source_row_title, 0, "Downloads"),
+        SettingsEntry(R.string.settings_download_ask_source_title, R.string.settings_download_ask_source_detail, "Downloads"),
         SettingsEntry(R.string.settings_download_lyrics_title, R.string.settings_download_lyrics_detail, "Downloads"),
+        SettingsEntry(R.string.settings_download_folder_title, R.string.settings_download_folder_footer, "Downloads"),
         SettingsEntry(R.string.settings_storage_clear_cache, 0, "Storage"),
         SettingsEntry(R.string.settings_item_remove_downloads_title, 0, "Storage"),
         SettingsEntry(R.string.energy_saver_title, R.string.energy_saver_summary, "Data"),
@@ -65,6 +68,7 @@ internal object SettingsSearch {
         SettingsEntry(R.string.header_font_album, 0, "Display"),
         SettingsEntry(R.string.settings_system_font_title, R.string.settings_system_font_detail, "Display"),
         SettingsEntry(R.string.settings_liquid_glass_title, R.string.settings_liquid_glass_detail, "Display"),
+        SettingsEntry(R.string.settings_lite_glass_title, R.string.settings_lite_glass_detail, "Display"),
         SettingsEntry(R.string.settings_amoled_theme, R.string.settings_amoled_theme_subtitle, "Display"),
         SettingsEntry(R.string.settings_item_canvas_title, 0, "Display"),
         SettingsEntry(R.string.canvas_wifi_only, R.string.canvas_wifi_only_detail, "Display"),
@@ -90,6 +94,7 @@ internal object SettingsSearch {
         SettingsEntry(R.string.playback_diagnostics, R.string.playback_diagnostics_detail, "App"),
         SettingsEntry(R.string.settings_section_playback, 0, "Playback"),
         SettingsEntry(R.string.lossless_wifi_only_title, R.string.lossless_wifi_only_detail, "Playback"),
+        SettingsEntry(R.string.settings_prefetch_title, R.string.settings_prefetch_detail, "Prefetch"),
         SettingsEntry(R.string.volume_pause_zero_title, R.string.volume_pause_zero_detail, "Playback"),
         SettingsEntry(R.string.volume_resume_positive_title, R.string.volume_resume_positive_detail, "Playback"),
         SettingsEntry(R.string.output_profiles_title, R.string.output_profiles_detail, "Playback"),
@@ -105,6 +110,7 @@ internal object SettingsSearch {
     val classic: List<SettingsEntry> = listOf(
         SettingsEntry(R.string.settings_autoplay_title, R.string.settings_autoplay_detail, "0"),
         SettingsEntry(R.string.ytm_continue_after_playlist_title, R.string.ytm_continue_after_playlist_detail, "0"),
+        SettingsEntry(R.string.settings_normalize_volume_title, R.string.settings_normalize_volume_detail, SUB_NORMALIZE_VOLUME),
         SettingsEntry(R.string.settings_release_notify, R.string.settings_release_notify_detail, "7"),
         SettingsEntry(R.string.myspoti_shuffle_title, R.string.myspoti_shuffle_detail, "0"),
         SettingsEntry(R.string.settings_keep_playing_title, R.string.settings_keep_playing_detail, "0"),
@@ -128,6 +134,8 @@ internal object SettingsSearch {
         SettingsEntry(R.string.settings_lyrics_keep_awake_title, R.string.settings_lyrics_keep_awake_detail, "2"),
         SettingsEntry(R.string.lyrics_romanization, R.string.settings_lyrics_romanization_detail, "2"),
         SettingsEntry(R.string.settings_download_lyrics_title, R.string.settings_download_lyrics_detail, "3"),
+        SettingsEntry(R.string.settings_download_folder_title, R.string.settings_download_folder_footer, "3"),
+        SettingsEntry(R.string.settings_download_ask_source_title, R.string.settings_download_ask_source_detail, "3"),
         SettingsEntry(R.string.settings_amoled_theme, R.string.settings_amoled_theme_subtitle, "4"),
         SettingsEntry(R.string.settings_item_canvas_title, 0, "4"),
         SettingsEntry(R.string.canvas_wifi_only, R.string.canvas_wifi_only_detail, "4"),
@@ -143,6 +151,7 @@ internal object SettingsSearch {
         SettingsEntry(R.string.settings_auto_update_title, R.string.settings_auto_update_detail, "5"),
         SettingsEntry(R.string.settings_section_playback, 0, "0"),
         SettingsEntry(R.string.lossless_wifi_only_title, R.string.lossless_wifi_only_detail, "0"),
+        SettingsEntry(R.string.settings_prefetch_title, R.string.settings_prefetch_detail, "0"),
         SettingsEntry(R.string.volume_pause_zero_title, R.string.volume_pause_zero_detail, "0"),
         SettingsEntry(R.string.volume_resume_positive_title, R.string.volume_resume_positive_detail, "0"),
         SettingsEntry(R.string.settings_sources_tab, 0, "1"),
@@ -154,6 +163,7 @@ internal object SettingsSearch {
         SettingsEntry(R.string.settings_section_display, 0, "4"),
         SettingsEntry(R.string.supporter_accent, 0, "4"),
         SettingsEntry(R.string.settings_look_title, 0, "4"),
+        SettingsEntry(R.string.settings_lite_glass_title, R.string.settings_lite_glass_detail, "4"),
         SettingsEntry(R.string.settings_rotation_title, 0, "4"),
         SettingsEntry(R.string.settings_item_app_language_title, 0, "4"),
         SettingsEntry(R.string.settings_tab_about, 0, "5"),

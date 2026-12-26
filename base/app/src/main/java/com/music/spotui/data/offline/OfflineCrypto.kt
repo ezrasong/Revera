@@ -53,12 +53,17 @@ object OfflineCrypto {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         val master = (ks.getKey(KEYSTORE_ALIAS, null) as? SecretKey)
         if (wrapped != null && master != null) {
-            runCatching {
-                val raw = android.util.Base64.decode(wrapped, android.util.Base64.NO_WRAP)
-                val c = Cipher.getInstance("AES/GCM/NoPadding")
-                c.init(Cipher.DECRYPT_MODE, master, GCMParameterSpec(128, raw.copyOfRange(0, 12)))
-                return SecretKeySpec(c.doFinal(raw, 12, raw.size - 12), "AES")
+            // Never overwrite an existing wrapped key on a transient Keystore failure:
+            // doing so would permanently orphan every previously downloaded offline track.
+            val raw = try {
+                android.util.Base64.decode(wrapped, android.util.Base64.NO_WRAP)
+            } catch (e: IllegalArgumentException) {
+                throw IOException("corrupt offline key encoding", e)
             }
+            if (raw.size <= 12) throw IOException("corrupt offline key payload")
+            val c = Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(Cipher.DECRYPT_MODE, master, GCMParameterSpec(128, raw.copyOfRange(0, 12)))
+            return SecretKeySpec(c.doFinal(raw, 12, raw.size - 12), "AES")
         }
         // No key yet (or the Keystore's is gone: older files can no longer be read).
         val newMaster = master ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
@@ -86,10 +91,12 @@ object OfflineCrypto {
             o.write(MAGIC); o.write(iv)
             plain.inputStream().use { i ->
                 val buf = ByteArray(256 * 1024)
+                val outBuf = ByteArray(c.getOutputSize(buf.size))
                 while (true) {
                     val n = i.read(buf)
                     if (n < 0) break
-                    o.write(c.update(buf, 0, n))
+                    val written = c.update(buf, 0, n, outBuf, 0)
+                    if (written > 0) o.write(outBuf, 0, written)
                 }
             }
             c.doFinal().takeIf { it.isNotEmpty() }?.let(o::write)
@@ -105,6 +112,36 @@ object OfflineCrypto {
             if (!tmp.renameTo(file)) throw IOException("could not replace ${file.name}")
         } finally {
             tmp.delete()
+        }
+    }
+
+    /** Writes [encrypted] decrypted to [out]; copies directly if not encrypted. */
+    fun decrypt(context: Context, encrypted: File, out: File) {
+        if (!isEncrypted(encrypted)) {
+            encrypted.copyTo(out, overwrite = true)
+            return
+        }
+        encrypted.inputStream().buffered(256 * 1024).use { i ->
+            val header = ByteArray(HEADER)
+            var read = 0
+            while (read < HEADER) {
+                val n = i.read(header, read, HEADER - read)
+                if (n < 0) throw IOException("truncated encrypted file ${encrypted.name}")
+                read += n
+            }
+            val iv = header.copyOfRange(4, HEADER)
+            val c = cipher(key(context), iv, 0)
+            out.outputStream().buffered(256 * 1024).use { o ->
+                val buf = ByteArray(256 * 1024)
+                val outBuf = ByteArray(c.getOutputSize(buf.size))
+                while (true) {
+                    val n = i.read(buf)
+                    if (n < 0) break
+                    val written = c.update(buf, 0, n, outBuf, 0)
+                    if (written > 0) o.write(outBuf, 0, written)
+                }
+                c.doFinal().takeIf { it.isNotEmpty() }?.let(o::write)
+            }
         }
     }
 
@@ -203,16 +240,21 @@ object OfflineCrypto {
             }
             transferInitializing(dataSpec)
             val r = RandomAccessFile(file, "r")
-            val iv = ByteArray(IV_BYTES)
-            r.seek(4); r.readFully(iv)
-            val total = file.length() - HEADER
-            if (dataSpec.position > total) { r.close(); throw IOException("position past the end") }
-            r.seek(HEADER + dataSpec.position)
-            cipher = cipher(key(context), iv, dataSpec.position)
-            raf = r
-            left = if (dataSpec.length != C.LENGTH_UNSET.toLong()) dataSpec.length else total - dataSpec.position
-            transferStarted(dataSpec)
-            return left
+            try {
+                val iv = ByteArray(IV_BYTES)
+                r.seek(4); r.readFully(iv)
+                val total = file.length() - HEADER
+                if (dataSpec.position > total) throw IOException("position past the end")
+                r.seek(HEADER + dataSpec.position)
+                cipher = cipher(key(context), iv, dataSpec.position)
+                raf = r
+                left = if (dataSpec.length != C.LENGTH_UNSET.toLong()) dataSpec.length else total - dataSpec.position
+                transferStarted(dataSpec)
+                return left
+            } catch (t: Throwable) {
+                if (raf !== r) runCatching { r.close() }
+                throw t
+            }
         }
 
         /** The address an extension gave; from its start read ahead when there is one (else as usual). */
@@ -225,26 +267,43 @@ object OfflineCrypto {
                 val skip = dataSpec.position - aligned
                 val available = net.open(spec.buildUpon().setPosition(aligned).setLength(C.LENGTH_UNSET.toLong()).build())
                 val input = object : java.io.InputStream() {
-                    override fun read(): Int {
-                        val b = ByteArray(1)
-                        return if (net.read(b,0,1) < 0) -1 else b[0].toInt() and 255
-                    }
-                    override fun read(b: ByteArray, off: Int, len: Int) = net.read(b,off,len)
+                    private val one = ByteArray(1)
+                    override fun read(): Int = if (net.read(one, 0, 1) < 0) -1 else one[0].toInt() and 255
+                    override fun read(b: ByteArray, off: Int, len: Int) = net.read(b, off, len)
                 }
-                val decoded = app.myspoti.extensions.PatternedBlowfish.open(input,transform,aligned)
-                var leftToSkip = skip
-                while (leftToSkip-- > 0) if (decoded.read() < 0) throw java.io.EOFException("transform: seek past end")
+                val decoded = app.myspoti.extensions.PatternedBlowfish.open(input, transform, aligned)
+                if (skip > 0) {
+                    val discard = ByteArray(minOf(skip, 8192L).toInt())
+                    var leftToSkip = skip
+                    while (leftToSkip > 0) {
+                        val r = decoded.read(discard, 0, minOf(leftToSkip, discard.size.toLong()).toInt())
+                        if (r < 0) throw java.io.EOFException("transform: seek past end")
+                        leftToSkip -= r
+                    }
+                }
                 transformed = decoded
                 val rest = if (available == C.LENGTH_UNSET.toLong()) available else (available-skip).coerceAtLeast(0)
                 transformedLeft = if (dataSpec.length == C.LENGTH_UNSET.toLong()) rest else
                     if (rest == C.LENGTH_UNSET.toLong()) dataSpec.length else minOf(rest,dataSpec.length)
                 return transformedLeft
             }
-            val ahead = if (dataSpec.position == 0L && dataSpec.length == C.LENGTH_UNSET.toLong())
-                StreamHead.take(dataSpec.uri.lastPathSegment.orEmpty(), stream.url) else null
+            val ahead = if (dataSpec.position == 0L &&
+                (dataSpec.length == C.LENGTH_UNSET.toLong() || dataSpec.length >= StreamHead.BYTES)
+            ) {
+                StreamHead.take(dataSpec.uri.lastPathSegment.orEmpty(), stream.url)
+            } else {
+                null
+            }
             if (ahead != null) {
                 try {
-                    val rest = net.open(spec.buildUpon().setPosition(ahead.bytes.size.toLong()).build())
+                    val restLen = if (dataSpec.length == C.LENGTH_UNSET.toLong()) {
+                        C.LENGTH_UNSET.toLong()
+                    } else {
+                        (dataSpec.length - ahead.bytes.size).coerceAtLeast(0L)
+                    }
+                    val rest = if (restLen == 0L) 0L else net.open(
+                        spec.buildUpon().setPosition(ahead.bytes.size.toLong()).setLength(restLen).build()
+                    )
                     head = ahead.bytes
                     headAt = 0
                     android.util.Log.d(LOG, "stream: opened from its read-ahead start (${ahead.bytes.size} bytes), ${if (rest == C.LENGTH_UNSET.toLong()) "length unknown" else "${ahead.bytes.size + rest} bytes"}")

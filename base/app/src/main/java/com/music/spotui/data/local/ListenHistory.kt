@@ -36,8 +36,23 @@ object ListenHistory {
     }
 
     const val MIN_PLAYED_MS = 30_000L
+    private const val MAX_RETAINED_LISTENS = 25_000
+    private val SAFE_KEY = Regex("^[A-Za-z0-9_-]{1,128}$")
     private var file: File? = null
     private val lock = Any()
+    private val ioExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "ListenHistory-IO").apply { isDaemon = true }
+    }
+
+    private fun safeKey(key: String): String {
+        if (SAFE_KEY.matches(key)) return key
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun drainIo() {
+        runCatching { ioExecutor.submit {}.get() }
+    }
 
     fun init(context: Context) {
         file = File(context.filesDir, "listen_history.jsonl")
@@ -52,32 +67,52 @@ object ListenHistory {
             .put("artists", org.json.JSONArray(listen.artists))
             .toString()
         synchronized(lock) {
-            f.appendText(line + "\n")
-            loaded?.let { loaded = it + listen }
+            loaded?.let { list ->
+                list.add(listen)
+                if (list.size > MAX_RETAINED_LISTENS) list.removeAt(0)
+            }
+            ioExecutor.execute {
+                runCatching { f.appendText(line + "\n") }
+            }
         }
     }
 
     /** The history as last read, kept while the file only grows by [record]: not read again for every screen. */
-    private var loaded: List<Listen>? = null
+    private var loaded: MutableList<Listen>? = null
 
-    fun all(): List<Listen> = synchronized(lock) {
-        loaded?.let { return it }
-        val f = file?.takeIf { it.exists() } ?: return emptyList()
-        val list = f.readLines().mapNotNull { line ->
+    fun all(): List<Listen> {
+        return synchronized(lock) {
+            loaded?.let { return@synchronized it.toList() }
+            drainIo()
+            val f = file?.takeIf { it.exists() } ?: return@synchronized emptyList()
+            val list = ArrayList<Listen>()
             runCatching {
-                val o = JSONObject(line)
-                val artist = o.optString("artist")
-                val artists = o.optJSONArray("artists")?.let { a -> List(a.length()) { a.getString(it) } }?.filter { it.isNotBlank() }
-                Listen(o.getLong("at"), o.getString("key"), o.getString("title"), artist, o.optString("album"),
-                    o.optString("cover"), o.getLong("ms"), Source.valueOf(o.optString("src", "SPOTIFY")),
-                    artists?.ifEmpty { null } ?: listOf(artist.substringBefore(",").trim()))
-            }.getOrNull()
+                f.useLines { lines ->
+                    for (line in lines) {
+                        val item = runCatching {
+                            val o = JSONObject(line)
+                            val artist = o.optString("artist")
+                            val artists = o.optJSONArray("artists")?.let { a -> List(a.length()) { a.getString(it) } }?.filter { it.isNotBlank() }
+                            Listen(o.getLong("at"), o.getString("key"), o.getString("title"), artist, o.optString("album"),
+                                o.optString("cover"), o.getLong("ms"), Source.valueOf(o.optString("src", "SPOTIFY")),
+                                artists?.ifEmpty { null } ?: listOf(artist.substringBefore(",").trim()))
+                        }.getOrNull() ?: continue
+                        list.add(item)
+                    }
+                }
+            }
+            if (list.size > MAX_RETAINED_LISTENS) {
+                val trimCount = list.size - MAX_RETAINED_LISTENS
+                list.subList(0, trimCount).clear()
+            }
+            loaded = list
+            list.toList()
         }
-        loaded = list
-        list
     }
 
-    fun clear() = synchronized(lock) { loaded = null; file?.delete(); owner()?.delete() }
+    fun clear() {
+        synchronized(lock) { drainIo(); loaded = null; file?.delete(); owner()?.delete() }
+    }
 
     /*
      * The history belongs to the account it was heard on, as the downloads do (OfflineAccounts): on an
@@ -85,41 +120,53 @@ object ListenHistory {
      * next account's comes back. A history from before has no owner and goes to the first account read.
      */
     private fun owner(): File? = file?.let { File(it.parentFile, "listen_history.owner") }
-    private fun parked(key: String): File? = file?.let { File(it.parentFile, "listen-history/$key.jsonl") }
+    private fun parked(key: String): File? = file?.let { File(it.parentFile, "listen-history/${safeKey(key)}.jsonl") }
     private fun ownerKey(): String? = owner()?.takeIf { it.isFile }?.let { runCatching { it.readText().trim() }.getOrNull() }?.ifBlank { null }
 
     /** [from] is put after what [to] already holds (a copy left by an earlier move that went wrong), then removed. */
     private fun moveInto(from: File, to: File) {
         to.parentFile?.mkdirs()
         if (!to.exists() && from.renameTo(to)) return
-        to.appendText(from.readText())
+        from.inputStream().use { input ->
+            java.io.FileOutputStream(to, true).use { output ->
+                input.copyTo(output)
+            }
+        }
         from.delete()
     }
 
     /** Leaving the account [key] (its stamp wins): its history goes aside, the next account starts with none. */
-    fun park(key: String?) = synchronized(lock) {
-        val f = file ?: return@synchronized
-        val owner = ownerKey() ?: key ?: "unclaimed-${System.currentTimeMillis()}"
-        runCatching { if (f.exists()) moveInto(f, parked(owner)!!) }
-        owner()?.delete()
-        loaded = null
+    fun park(key: String?) {
+        synchronized(lock) {
+            drainIo()
+            val f = file ?: return@synchronized
+            val owner = ownerKey() ?: key ?: "unclaimed-${System.currentTimeMillis()}"
+            runCatching { if (f.exists()) moveInto(f, parked(owner)!!) }
+            owner()?.delete()
+            loaded = null
+        }
     }
 
     /** The account [key] is signed in: its own history is the one shown; one with no owner yet becomes its own. */
-    fun claim(key: String) = synchronized(lock) {
-        val f = file ?: return@synchronized
-        val owner = ownerKey()
-        if (owner == key) return@synchronized
-        runCatching {
-            if (owner != null && f.exists()) moveInto(f, parked(owner)!!)
-            parked(key)?.takeIf { it.exists() }?.let { moveInto(it, f) }
-            owner()?.writeText(key)
+    fun claim(key: String) {
+        synchronized(lock) {
+            drainIo()
+            val f = file ?: return@synchronized
+            val owner = ownerKey()
+            if (owner == key) return@synchronized
+            runCatching {
+                if (owner != null && f.exists()) moveInto(f, parked(owner)!!)
+                parked(key)?.takeIf { it.exists() }?.let { moveInto(it, f) }
+                owner()?.writeText(key)
+            }
+            loaded = null
         }
-        loaded = null
     }
 
     /** The account [key] is removed from the phone: its history put aside goes with it. */
-    fun forget(key: String) = synchronized(lock) { parked(key)?.delete(); Unit }
+    fun forget(key: String) {
+        synchronized(lock) { drainIo(); parked(key)?.delete(); Unit }
+    }
 
     data class Ranked(val name: String, val subtitle: String, val cover: String, val count: Int, val minutes: Long)
 
@@ -157,37 +204,76 @@ object ListenHistory {
             while (get(java.util.Calendar.DAY_OF_WEEK) != firstDayOfWeek) add(java.util.Calendar.DAY_OF_MONTH, -1)
         }
         // Week starts, newest first; calendar arithmetic keeps daylight-saving weeks right.
-        val starts = (0 until weeks).map { i ->
+        val starts = LongArray(weeks)
+        for (i in 0 until weeks) {
             if (i > 0) cal.add(java.util.Calendar.WEEK_OF_YEAR, -1)
-            cal.timeInMillis
-        }.reversed()
-        val ends = starts.drop(1) + Long.MAX_VALUE
-        return starts.indices.map { i ->
-            val ms = listens.filter { it.atMs >= starts[i] && it.atMs < ends[i] && it.atMs <= nowMs }.sumOf { it.playedMs }
-            Week(starts[i], ms / 60_000)
+            starts[weeks - 1 - i] = cal.timeInMillis
         }
+        val bucketMs = LongArray(weeks)
+        val firstStart = if (weeks > 0) starts[0] else Long.MAX_VALUE
+        for (l in listens) {
+            val at = l.atMs
+            if (at < firstStart || at > nowMs) continue
+            var lo = 0
+            var hi = weeks - 1
+            while (lo < hi) {
+                val mid = (lo + hi + 1) ushr 1
+                if (starts[mid] <= at) lo = mid else hi = mid - 1
+            }
+            bucketMs[lo] += l.playedMs
+        }
+        return List(weeks) { i -> Week(starts[i], bucketMs[i] / 60_000) }
+    }
+
+    private class RankAcc(val name: String, val subtitle: String, val cover: String) {
+        var count: Int = 0
+        var playedMs: Long = 0L
     }
 
     /** Every credited artist of a listen counts it, not only the first one on the line. */
-    internal fun rankArtists(list: List<Listen>): List<Ranked> = list
-        .flatMap { l -> l.artists.filter { it.isNotBlank() }.map { it to l } }
-        .groupBy({ it.first }, { it.second })
-        .map { (name, l) -> Ranked(name, "", l.first().cover, l.size, l.sumOf { it.playedMs } / 60_000) }
-        .sortedWith(compareByDescending<Ranked> { it.count }.thenByDescending { it.minutes })
-        .take(10)
+    internal fun rankArtists(list: List<Listen>): List<Ranked> {
+        val acc = HashMap<String, RankAcc>()
+        for (l in list) {
+            for (artist in l.artists) {
+                if (artist.isBlank()) continue
+                val entry = acc.getOrPut(artist) { RankAcc(artist, "", l.cover) }
+                entry.count++
+                entry.playedMs += l.playedMs
+            }
+        }
+        return acc.values
+            .map { Ranked(it.name, it.subtitle, it.cover, it.count, it.playedMs / 60_000) }
+            .sortedWith(compareByDescending<Ranked> { it.count }.thenByDescending { it.minutes })
+            .take(10)
+    }
 
     /** Totals and top lists for listens since [sinceMs]. */
     fun recap(sinceMs: Long): Recap {
         val list = all().filter { it.atMs >= sinceMs }
-        fun rank(group: (Listen) -> String, subtitle: (Listen) -> String) = list.groupBy(group)
-            .filterKeys { it.isNotBlank() }
-            .map { (name, l) -> Ranked(name, subtitle(l.first()), l.first().cover, l.size, l.sumOf { it.playedMs } / 60_000) }
-            .sortedWith(compareByDescending<Ranked> { it.count }.thenByDescending { it.minutes })
-            .take(10)
+        fun rank(group: (Listen) -> String, subtitle: (Listen) -> String): List<Ranked> {
+            val acc = HashMap<String, RankAcc>()
+            for (l in list) {
+                val key = group(l)
+                if (key.isBlank()) continue
+                val entry = acc.getOrPut(key) { RankAcc(key, subtitle(l), l.cover) }
+                entry.count++
+                entry.playedMs += l.playedMs
+            }
+            return acc.values
+                .map { Ranked(it.name, it.subtitle, it.cover, it.count, it.playedMs / 60_000) }
+                .sortedWith(compareByDescending<Ranked> { it.count }.thenByDescending { it.minutes })
+                .take(10)
+        }
+        var totalMs = 0L
+        val bySourceMs = java.util.EnumMap<Source, Long>(Source::class.java)
+        for (l in list) {
+            totalMs += l.playedMs
+            bySourceMs[l.source] = (bySourceMs[l.source] ?: 0L) + l.playedMs
+        }
         return Recap(
             listens = list.size,
-            minutes = list.sumOf { it.playedMs } / 60_000,
-            bySource = list.groupBy { it.source }.mapValues { (_, l) -> l.sumOf { it.playedMs } / 60_000 },
+            minutes = totalMs / 60_000,
+            bySource = bySourceMs.mapValues { (_, ms) -> ms / 60_000 },
             topTracks = rank({ it.title + "\u0000" + it.artist }, { it.artist }).map { it.copy(name = it.name.substringBefore('\u0000')) },
             topArtists = rankArtists(list),
             topAlbums = rank({ it.album }, { it.artist }),

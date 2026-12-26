@@ -68,6 +68,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.withFrameMillis
 import com.music.spotui.ui.look.SweptLine
 import com.music.spotui.ui.look.SweptLyricLine
+import com.music.spotui.ui.look.rememberReduceMotion
 import com.music.spotui.ui.look.toSwept
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -76,7 +77,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -104,6 +105,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.ColorUtils
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.myspoti.engine.R
 import com.music.spotui.di.Haptics
@@ -277,7 +281,7 @@ internal fun CurrentLyricStrip(
     CurrentLyricLine(
         lyricsState = lyricsState,
         playing = state.playing && !state.buffering,
-        position = { if (hold && state.blend != null) state.blend.positionMs() else state.positionMs() },
+        position = { if (hold) state.blend.positionMs() else state.positionMs() },
         onOpenLyrics = onOpenLyrics,
         modifier = modifier,
     )
@@ -317,12 +321,15 @@ internal fun CurrentLyricLine(
     val loadedLyrics = (lyricsState as? LyricsViewModel.State.Loaded)?.lyrics
     val wordMode = remember(loadedLyrics) { loadedLyrics?.lines?.any { !it.words.isNullOrEmpty() } == true }
     val clock = remember { mutableLongStateOf(currentPosition().coerceAtLeast(0L)) }
-    LaunchedEffect(playing, wordMode, loadedLyrics) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(playing, wordMode, loadedLyrics, lifecycle) {
         clock.longValue = currentPosition().coerceAtLeast(0L)
         if (!playing || !wordMode) return@LaunchedEffect
-        while (true) {
-            withFrameMillis {
-                clock.longValue = currentPosition().coerceAtLeast(0L)
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                withFrameMillis {
+                    clock.longValue = currentPosition().coerceAtLeast(0L)
+                }
             }
         }
     }
@@ -601,14 +608,13 @@ private fun PlaybackQualityBadge(
         )
         return
     }
-    // A download's metadata should not be mistaken for a live lossless/high-quality stream badge.
-    if (localTrack?.uri?.scheme == "file" && sourceLabel.isNotBlank()) {
-        QualityBadgeRow(sourceLabel, iconPainter = null, animated = false, modifier = clickableModifier)
-        return
+    val localQuality = remember(localTrack, answers, sourceLabel) {
+        localTrack?.let { com.music.spotui.extensions.LocalAudioQuality.of(it) }
     }
-    val codec = stream?.codec.orEmpty()
+    val codec = stream?.codec.orEmpty().ifBlank { localQuality?.codec.orEmpty() }
     val mime = stream?.mimeType.orEmpty()
-    val isLossless = stream?.manifest != null ||
+    val isLossless = localQuality?.isLossless == true ||
+        stream?.manifest != null ||
         codec.contains("flac", true) ||
         codec.contains("alac", true) ||
         codec.contains("wav", true) ||
@@ -618,7 +624,8 @@ private fun PlaybackQualityBadge(
         sourceLabel.contains("alac", true) ||
         sourceLabel.contains("lossless", true)
     if (isLossless) {
-        val isHiRes = (stream?.bitDepth ?: 0) > 16 ||
+        val isHiRes = localQuality?.isHiRes == true ||
+            (stream?.bitDepth ?: 0) > 16 ||
             (stream?.sampleRate ?: 0) > 48_000 ||
             sourceLabel.contains("24-bit", true) ||
             sourceLabel.contains("96 kHz", true) ||
@@ -633,7 +640,9 @@ private fun PlaybackQualityBadge(
         return
     }
     if (sourceLabel.isBlank()) return
-    val isHighQuality = sourceLabel.contains("320", true) || sourceLabel.contains("256", true)
+    val isHighQuality = (localQuality?.bitrate ?: 0) >= 250_000 ||
+        sourceLabel.contains("320", true) ||
+        sourceLabel.contains("256", true)
     if (isHighQuality) {
         QualityBadgeRow(
             text = stringResource(R.string.player_badge_high_quality),
@@ -717,6 +726,13 @@ private fun ShimmerText(
     modifier: Modifier = Modifier,
     baseAlpha: Float = 0.55f,
 ) {
+    val tint = LocalPlayerTint.current
+    val baseColor = tint.copy(alpha = baseAlpha)
+    val reduceMotion = rememberReduceMotion()
+    if (reduceMotion) {
+        Text(text, style = style, color = baseColor, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = modifier)
+        return
+    }
     val transition = rememberInfiniteTransition(label = "losslessShimmer")
     val progress = transition.animateFloat(
         initialValue = 0f,
@@ -727,8 +743,6 @@ private fun ShimmerText(
         ),
         label = "losslessShimmerProgress",
     )
-    val tint = LocalPlayerTint.current
-    val baseColor = tint.copy(alpha = baseAlpha)
     Text(
         text = text,
         style = style,
@@ -737,19 +751,20 @@ private fun ShimmerText(
         overflow = TextOverflow.Ellipsis,
         modifier = modifier
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
+            .drawWithCache {
                 val width = size.width
                 val band = width * 0.6f
-                val center = -band + progress.value * (width + 2f * band)
-                drawRect(
-                    brush = Brush.linearGradient(
-                        colorStops = arrayOf(0f to baseColor, 0.5f to tint, 1f to baseColor),
-                        start = Offset(center - band, 0f),
-                        end = Offset(center + band, 0f),
-                    ),
-                    blendMode = BlendMode.SrcIn,
+                val bandWidth = band * 2f
+                val sheenBrush = Brush.linearGradient(
+                    colorStops = arrayOf(0f to baseColor, 0.5f to tint, 1f to baseColor),
+                    start = Offset.Zero,
+                    end = Offset(bandWidth, 0f),
                 )
+                onDrawWithContent {
+                    drawContent()
+                    val center = -band + progress.value * (width + bandWidth)
+                    drawSweepBand(sheenBrush, baseColor, startX = center - band, bandWidth = bandWidth, blendMode = BlendMode.SrcIn)
+                }
             },
     )
 }

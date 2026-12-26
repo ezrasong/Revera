@@ -25,6 +25,9 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
+/** A playback failure, distinct from cancellation of an obsolete queue operation. */
+class YtmPlaybackException(val code: String) : Exception(code)
+
 /**
  * The official web app in the hidden page ([host]), driven through its page script (`ytm-page.js`):
  * the [SyncPagePlayer] of the YouTube Music listen sync. A song is opened inside the web app (its own
@@ -137,8 +140,7 @@ class YtmPage(
 
     /** A same-document navigation may invalidate a command while the player keeps playing. */
     private suspend fun finishPlay(trackId: String, positionMs: () -> Long, keepWanted: Boolean) {
-        val timeout = if (audible) maxOf(loadMs, 90_000L) else loadMs
-        val started = withTimeoutOrNull(timeout) {
+        val started = withTimeoutOrNull(if (audible) maxOf(loadMs, 90_000L) else loadMs) {
             var reloaded = false
             var playing = false
             while (!playing) {
@@ -146,13 +148,17 @@ class YtmPage(
                     bridge.ready.first { it }
                     val current = _state.first { it?.trackId == trackId }
                     if (keepWanted || reloaded) call("want", trackId)
+                    // A fresh attempt clears a previous failure on the same song.
+                    if (!keepWanted && !reloaded) current?.error?.let { throw YtmPlaybackException(it) }
                     seekIfOff(positionMs(), current)
                     call("resume")
                     // A command result only acknowledges the JS call. During a SPA change the
                     // player can still be unstarted/cued (or paused) until its media is ready.
-                    playing = withTimeoutOrNull(1_500) {
-                        _state.first { it?.trackId == trackId && !it.paused && !it.buffering && !it.ended && !it.ad }
-                    } != null
+                    val started = withTimeoutOrNull(1_500) {
+                        _state.first { it?.trackId == trackId && (it.error != null || (!it.paused && !it.buffering && !it.ended && !it.ad)) }
+                    }
+                    started?.error?.let { throw YtmPlaybackException(it) }
+                    playing = started != null
                 } catch (e: app.myspoti.web.PageException) {
                     reloaded = true
                     delay(100)
@@ -160,7 +166,7 @@ class YtmPage(
             }
             true
         }
-        if (started != true) throw PageException("play: media did not start in ${timeout / 1000} s")
+        if (started != true) throw YtmPlaybackException("START_TIMEOUT")
     }
 
     private suspend fun seekIfOff(at: Long, s: PageState? = _state.value) {
@@ -187,9 +193,10 @@ class YtmPage(
     private fun args(videoId: String?) = buildJsonObject { if (videoId != null) put("videoId", videoId) else put("videoId", JsonNull) }
 
     private suspend fun call(method: String, videoId: String?) = bridge.call(method, args(videoId))
-    private suspend fun call(method: String, a: JsonObject = JsonObject(emptyMap())) = bridge.call(method, a)
+    private suspend fun call(method: String, a: JsonObject = EMPTY_ARGS) = bridge.call(method, a)
 
     companion object {
+        private val EMPTY_ARGS = JsonObject(emptyMap())
         /** Closer than this to the asked place, a song just loaded is not sought (a seek costs a rebuffer). */
         const val SEEK_SLACK_MS = 1_500L
 
@@ -206,12 +213,19 @@ class YtmPage(
                 durationMs = s("durationMs")?.longOrNull ?: 0L,
                 ad = s("ad")?.booleanOrNull ?: false,
                 ended = s("ended")?.booleanOrNull ?: false,
+                error = s("error")?.contentOrNull?.takeIf { it in PLAYBACK_ERRORS },
             )
         }
 
         /** The page script, bundled as a resource of this module. */
         val SCRIPT: String by lazy {
             YtmPage::class.java.getResourceAsStream("/ytmusic/ytm-page.js")!!.bufferedReader().use { it.readText() }
+        }
+
+        private val PLAYBACK_ERRORS = setOf("SABR_STREAM_REJECTED", "MEDIA_NETWORK_ERROR", "MEDIA_DECODE_ERROR", "MEDIA_UNSUPPORTED", "UNPLAYABLE", "START_TIMEOUT")
+
+        val ERROR_SCRIPT: String by lazy {
+            YtmPage::class.java.getResourceAsStream("/ytmusic/ytm-playback-errors.js")!!.bufferedReader().use { it.readText() }
         }
     }
 }

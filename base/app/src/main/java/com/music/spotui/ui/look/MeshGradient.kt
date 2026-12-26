@@ -12,6 +12,7 @@ package com.music.spotui.ui.look
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.drawable.Drawable
+import android.os.Build
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
@@ -21,6 +22,7 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -32,17 +34,25 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.ColorUtils
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.palette.graphics.Palette
 import kotlinx.coroutines.launch
 import com.bumptech.glide.Glide
@@ -53,6 +63,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
@@ -76,6 +87,58 @@ private val MeshSpeeds = listOf(1f, -0.7f, 0.85f, -1.15f)
 private val MeshScrim = Brush.verticalGradient(
     colors = listOf(Color.Black.copy(alpha = 0.04f), Color.Black.copy(alpha = 0.22f)),
 )
+
+private const val MESH_OVERSCAN_SCALE = 1.3f
+private const val MESH_BLUR_SCALE = 0.25f
+private const val MESH_DOWNSCALE_MIN_PX = 256
+
+/** Measured child size and effective resolution factor for [MeshGradientBackground]. */
+internal data class MeshBlurLayout(
+    val childSize: IntSize,
+    val resolutionScale: Float,
+    val displayScale: Float,
+)
+
+/**
+ * Large mesh backdrops render their radial blobs + Gaussian blur at quarter resolution (16x fewer
+ * blurred pixels) and upscale smoothly with bilinear filtering; small previews stay full resolution.
+ */
+internal fun computeMeshBlurLayout(fullWidth: Int, fullHeight: Int): MeshBlurLayout {
+    if (fullWidth <= 0 || fullHeight <= 0) {
+        return MeshBlurLayout(IntSize.Zero, 1f, MESH_OVERSCAN_SCALE)
+    }
+    val downscale = fullWidth >= MESH_DOWNSCALE_MIN_PX && fullHeight >= MESH_DOWNSCALE_MIN_PX
+    if (!downscale) {
+        return MeshBlurLayout(IntSize(fullWidth, fullHeight), 1f, MESH_OVERSCAN_SCALE)
+    }
+    val childW = ceil(fullWidth * MESH_BLUR_SCALE).toInt().coerceAtLeast(1)
+    val childH = ceil(fullHeight * MESH_BLUR_SCALE).toInt().coerceAtLeast(1)
+    val effectiveScale = min(childW.toFloat() / fullWidth.toFloat(), childH.toFloat() / fullHeight.toFloat())
+    return MeshBlurLayout(
+        childSize = IntSize(childW, childH),
+        resolutionScale = effectiveScale,
+        displayScale = MESH_OVERSCAN_SCALE / effectiveScale,
+    )
+}
+
+internal class MeshBlurCache {
+    private var lastRadius = Float.NaN
+    private var lastEffect: BlurEffect? = null
+
+    fun get(radiusPx: Float): BlurEffect? {
+        if (!radiusPx.isFinite() || radiusPx <= 0f) {
+            lastRadius = Float.NaN
+            lastEffect = null
+            return null
+        }
+        val cached = lastEffect
+        if (cached != null && lastRadius == radiusPx) return cached
+        return BlurEffect(radiusPx, radiusPx, TileMode.Clamp).also {
+            lastRadius = radiusPx
+            lastEffect = it
+        }
+    }
+}
 
 /** The four mesh colours, wrapped so the backdrop can skip recomposition. */
 @Immutable
@@ -129,83 +192,122 @@ fun MeshGradientBackground(
     colorFadeMillis: Int = 1400,
 ) {
     val reduceAnimation = rememberReduceMotion()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
 
-    val tuned = (palette.colors.ifEmpty { FallbackColors } + FallbackColors)
-        .take(4)
-        .map { it.tuned() }
+    val tuned = remember(palette) {
+        (palette.colors.ifEmpty { FallbackColors } + FallbackColors)
+            .take(4)
+            .map { it.tuned() }
+    }
 
     // Each colour slot crossfades independently when the track (palette) changes,
     // unless animations are off, in which case colours snap straight to target.
     val colorSpec: AnimationSpec<Color> = if (reduceAnimation || !animated) snap() else tween(colorFadeMillis)
     val animatedColors = tuned.mapIndexed { index, color ->
-        animateColorAsState(color, colorSpec, label = "meshColor$index").value
+        animateColorAsState(color, colorSpec, label = "meshColor$index")
     }
-    val baseColor by animateColorAsState(tuned.first().dimmed(), colorSpec, label = "meshBase")
+    val baseColorState = animateColorAsState(tuned.first().dimmed(), colorSpec, label = "meshBase")
 
     // Read in the draw lambda, not here: an Animatable read during draw
     // invalidates only the drawing, leaving composition out of the loop.
     val phase = remember { Animatable(0f) }
-    LaunchedEffect(trackKey, reduceAnimation, continuous, animated) {
-        when {
-            !animated || reduceAnimation -> phase.snapTo(0f)
-            // A full turn at a time, restarted rather than looped with an
-            // infinite spec: the blobs' speeds are irrational multiples of each
-            // other, so the pattern never repeats, and a linear phase keeps the
-            // orbit even instead of easing to a halt each lap.
-            continuous -> while (isActive) {
-                phase.animateTo(
-                    targetValue = phase.value + (2 * PI).toFloat(),
-                    animationSpec = tween(driftMillis * 4, easing = LinearEasing),
+    LaunchedEffect(trackKey, reduceAnimation, continuous, animated, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            when {
+                !animated || reduceAnimation -> phase.snapTo(0f)
+                // A full turn at a time, restarted rather than looped with an
+                // infinite spec: the blobs' speeds are irrational multiples of each
+                // other, so the pattern never repeats, and a linear phase keeps the
+                // orbit even instead of easing to a halt each lap.
+                continuous -> while (isActive) {
+                    phase.animateTo(
+                        targetValue = phase.value + (2 * PI).toFloat(),
+                        animationSpec = tween(driftMillis * 4, easing = LinearEasing),
+                    )
+                }
+                else -> phase.animateTo(
+                    targetValue = phase.value + DRIFT_RADIANS,
+                    animationSpec = tween(driftMillis, easing = FastOutSlowInEasing),
                 )
             }
-            else -> phase.animateTo(
-                targetValue = phase.value + DRIFT_RADIANS,
-                animationSpec = tween(driftMillis, easing = FastOutSlowInEasing),
-            )
         }
     }
 
-    // Scale up slightly so the blur's clamped edges never show, then blur the
-    // whole layer (RenderEffect, API 31+; a no-op below — the radial falloff
-    // already reads soft there).
-    //
-    // Clipped on the way out, and from a layer of its own rather than by setting
-    // `clip` on the one below: that one clips what is drawn *into* it, in its own
-    // coordinates, and the scale is applied after — so the overhang the scale
-    // creates survives it. This has to sit outside the scale to contain it.
-    Canvas(
-        modifier = modifier
-            .fillMaxSize()
-            .clipToBounds()
-            .graphicsLayer {
-                scaleX = 1.3f
-                scaleY = 1.3f
-            }
-            .background(baseColor)
-            .blur(blurRadius),
-    ) {
-        val drift = phase.value
+    // Cache radial gradient brushes per blob keyed by (color, radius) and translate
+    // the canvas per frame so settled-color drift frames allocate no Brush or Shader.
+    val cachedColors = remember { LongArray(4) { -1L } }
+    val cachedRadii = remember { FloatArray(4) { Float.NaN } }
+    val cachedBrushes = remember { arrayOfNulls<Brush>(4) }
 
-        animatedColors.forEachIndexed { index, color ->
-            val anchor = MeshAnchors[index]
-            val center = Offset(
-                x = (anchor.x + 0.16f * cos(drift * MeshSpeeds[index] + index * 1.7f)) * size.width,
-                y = (anchor.y + 0.16f * sin(drift * MeshSpeeds[index] * 0.9f + index * 2.3f)) * size.height,
-            )
+    // Render large mesh backdrops at quarter resolution (16x fewer blurred pixels) and upscale
+    // smoothly: a 64 dp blur over smooth radial gradients has no high-frequency detail to lose.
+    val meshScale = remember { FloatArray(1) { 1f } }
+    val blurCache = remember { MeshBlurCache() }
+
+    Box(modifier = modifier.fillMaxSize().clipToBounds()) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .layout { measurable, constraints ->
+                    val fullW = if (constraints.hasBoundedWidth) constraints.maxWidth else constraints.minWidth
+                    val fullH = if (constraints.hasBoundedHeight) constraints.maxHeight else constraints.minHeight
+                    val spec = computeMeshBlurLayout(fullW, fullH)
+                    meshScale[0] = spec.resolutionScale
+                    val childConstraints = if (spec.childSize.width > 0 && spec.childSize.height > 0) {
+                        Constraints.fixed(spec.childSize.width, spec.childSize.height)
+                    } else {
+                        constraints
+                    }
+                    val placeable = measurable.measure(childConstraints)
+                    layout(fullW, fullH) {
+                        placeable.placeRelativeWithLayer(
+                            x = (fullW - placeable.width) / 2,
+                            y = (fullH - placeable.height) / 2,
+                        ) {
+                            scaleX = spec.displayScale
+                            scaleY = spec.displayScale
+                        }
+                    }
+                }
+                .graphicsLayer {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        renderEffect = blurCache.get(blurRadius.toPx() * meshScale[0])
+                    }
+                },
+        ) {
+            drawRect(baseColorState.value)
+            val drift = phase.value
             val radius = size.maxDimension * 0.68f
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(color.copy(alpha = 0.94f), color.copy(alpha = 0f)),
-                    center = center,
-                    radius = radius,
-                ),
-                radius = radius,
-                center = center,
-            )
-        }
 
-        // Gentle scrim so white text stays legible over bright art.
-        drawRect(brush = MeshScrim)
+            animatedColors.forEachIndexed { index, colorState ->
+                val color = colorState.value
+                val colorBits = color.value.toLong()
+                var brush = cachedBrushes[index]
+                if (brush == null || cachedColors[index] != colorBits || cachedRadii[index] != radius) {
+                    brush = Brush.radialGradient(
+                        colors = listOf(color.copy(alpha = 0.94f), color.copy(alpha = 0f)),
+                        center = Offset.Zero,
+                        radius = radius,
+                    )
+                    cachedColors[index] = colorBits
+                    cachedRadii[index] = radius
+                    cachedBrushes[index] = brush
+                }
+                val anchor = MeshAnchors[index]
+                val cx = (anchor.x + 0.16f * cos(drift * MeshSpeeds[index] + index * 1.7f)) * size.width
+                val cy = (anchor.y + 0.16f * sin(drift * MeshSpeeds[index] * 0.9f + index * 2.3f)) * size.height
+                translate(left = cx, top = cy) {
+                    drawCircle(
+                        brush = brush,
+                        radius = radius,
+                        center = Offset.Zero,
+                    )
+                }
+            }
+
+            // Gentle scrim so white text stays legible over bright art.
+            drawRect(brush = MeshScrim)
+        }
     }
 }
 
@@ -224,12 +326,15 @@ const val MESH_CYCLE_MILLIS = 3_600
 @Composable
 fun cyclingMeshPalette(palettes: List<MeshPalette>, stepMillis: Int = MESH_CYCLE_MILLIS): MeshPalette {
     val reduceAnimation = rememberReduceMotion()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     var step by remember { mutableIntStateOf(0) }
-    LaunchedEffect(reduceAnimation, stepMillis) {
+    LaunchedEffect(reduceAnimation, stepMillis, lifecycle) {
         if (reduceAnimation) return@LaunchedEffect
-        while (isActive) {
-            delay(stepMillis.toLong())
-            step++
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                delay(stepMillis.toLong())
+                step++
+            }
         }
     }
     return palettes[step % palettes.size]
@@ -255,7 +360,11 @@ fun rememberArtworkColors(imageUrl: String?): MeshPalette {
             // small copy of its own: Glide may recycle its bitmap once the target is cleared.
             val small = Bitmap.createScaledBitmap(bitmap, PALETTE_PX, PALETTE_PX, true)
             job = scope.launch(kotlinx.coroutines.Dispatchers.Default) {
-                val colors = artworkMeshColors(small)
+                val colors = try {
+                    artworkMeshColors(small)
+                } finally {
+                    if (small !== bitmap) small.recycle()
+                }
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { palette = MeshPalette(colors) }
             }
         }

@@ -68,6 +68,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -95,6 +97,12 @@ import com.music.spotui.ui.screens.ExplicitBadge
 
 private val Green: Color get() = com.music.spotui.ui.theme.AppAccent
 private val SheetColor: androidx.compose.ui.graphics.Color get() = tone(0xFF282828)
+private val CoverShape4 = RoundedCornerShape(4.dp)
+private val BadgeShape6 = RoundedCornerShape(6.dp)
+private val ActionShape8 = RoundedCornerShape(8.dp)
+private val CardShape12 = RoundedCornerShape(12.dp)
+private val CardShape16 = RoundedCornerShape(16.dp)
+private val PillShape = RoundedCornerShape(50)
 
 /**
  * The ground of a queue row at rest: the sheet's own colour, nothing on the Immersive glass
@@ -145,13 +153,34 @@ fun playingSourceLabel(): String {
     val uri = SongPlayer.nowPlaying.value.uri
     val answers = com.music.spotui.extensions.ExtensionAudio.answers.intValue
     val downloaded = stringResource(R.string.player_source_downloaded)
-    // A source picked in the quality sheet for this session: said, discreetly, at the line's end.
-    val temporary = com.music.spotui.extensions.Extensions.sessionSource.collectAsState().value?.let { stringResource(R.string.source_pick_tag) }
+    // A source picked for this track or in the quality sheet for this session: said, discreetly, at the line's end.
+    val trackKey = remember(uri) {
+        com.music.spotui.data.offline.OfflineSongKey.ytmKey(uri)
+            .ifBlank { uri.removePrefix("spotify:track:").takeIf { uri.startsWith("spotify:track:") }.orEmpty() }
+    }
+    val trackPinned = com.music.spotui.extensions.TrackSourceOverrides.entries[trackKey]?.audioSourceId?.takeIf { it.isNotBlank() } != null
+    val sessionTag = com.music.spotui.extensions.Extensions.sessionSource.collectAsState().value?.let { stringResource(R.string.source_pick_tag) }
+    val temporary = if (trackPinned) stringResource(R.string.source_pick_track_tag) else sessionTag
     if (SongPlayer.routing) return ""
-    val label = if (!com.music.spotui.di.LocalPlayer.active.value) spotifyQualityLabel(uri) else remember(uri, answers, downloaded) {
-        com.music.spotui.di.LocalPlayer.current()?.let { com.music.spotui.extensions.ExtensionAudio.sourceLabel(it, downloaded) }.orEmpty()
+    val label = when {
+        com.music.spotui.di.YtmWebPlayback.active -> "YouTube Music"
+        !com.music.spotui.di.LocalPlayer.active.value -> spotifyQualityLabel(uri)
+        else -> localSourceLabel(uri, answers, downloaded)
     }
     return if (temporary == null || label.isBlank() || uri.startsWith("spotify:episode:")) label else "$label · $temporary"
+}
+
+@Composable
+private fun localSourceLabel(uri: String, answers: Int, downloaded: String): String {
+    val track = com.music.spotui.di.LocalPlayer.current() ?: return ""
+    val format by androidx.compose.runtime.produceState(com.music.spotui.di.LocalPlayer.audioFormat(), uri, answers) {
+        repeat(16) {
+            if (value != null) return@produceState
+            kotlinx.coroutines.delay(250L)
+            value = com.music.spotui.di.LocalPlayer.audioFormat()
+        }
+    }
+    return remember(track, format, answers, downloaded) { com.music.spotui.extensions.ExtensionAudio.sourceLabel(track, downloaded) }
 }
 
 /** How many times (every 2 s, about half a minute) the page is asked for the stream it plays. */
@@ -167,8 +196,8 @@ private fun spotifyQualityLabel(uri: String): String {
         val details by androidx.compose.runtime.produceState("") {
             repeat(QUALITY_TRIES) { i ->
                 kotlinx.coroutines.delay(if (i == 0) 1500L else 2000L)
-                val (bitrate, mime) = app.myspoti.host.android.MyspotiRuntime.spotify.player.audioInfo()
-                if (bitrate > 0) { value = "${codecName(mime)} · ${bitrate / 1000} kbit/s"; return@produceState }
+                val (bitrate, mime) = app.myspoti.host.android.MyspotiRuntime.spotify.player.audioInfo(uri)
+                if (bitrate > 0 && mime.isNotBlank()) { value = "${codecName(mime)} · ${bitrate / 1000} kbit/s"; return@produceState }
             }
         }
         formatSpotifySourceLabel(uri, details, stringResource(R.string.sources_account), stringResource(R.string.player_source_spotify))
@@ -186,7 +215,9 @@ internal fun formatSpotifySourceLabel(uri: String, details: String, name: String
 fun playingExtensionName(): String? {
     val uri = SongPlayer.nowPlaying.value.uri
     val answers = com.music.spotui.extensions.ExtensionAudio.answers.intValue
-    if (!com.music.spotui.di.LocalPlayer.active.value || SongPlayer.routing) return null
+    if (SongPlayer.routing) return null
+    if (com.music.spotui.di.YtmWebPlayback.active) return "YouTube Music"
+    if (!com.music.spotui.di.LocalPlayer.active.value) return null
     return remember(uri, answers) { com.music.spotui.di.LocalPlayer.current()?.let(com.music.spotui.extensions.ExtensionAudio::streamedBy) }
 }
 
@@ -221,7 +252,7 @@ fun DevicesSheet(onDismiss: () -> Unit) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
-                    .clip(RoundedCornerShape(16.dp)).background(tone(0xFF333333)).padding(16.dp),
+                    .clip(CardShape16).background(tone(0xFF333333)).padding(16.dp),
             ) {
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -230,7 +261,7 @@ fun DevicesSheet(onDismiss: () -> Unit) {
                         if (remote == null) Text(
                             stringResource(streamingLabel(com.music.spotui.data.preferences.getStreamingQuality(context, com.music.spotui.data.DataSaver.metered))),
                             color = Color(0xFFDDDDDD), fontSize = 12.sp, fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(start = 8.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xFF4A4A4A))
+                            modifier = Modifier.padding(start = 8.dp).clip(BadgeShape6).background(Color(0xFF4A4A4A))
                                 .clickable { quality = true }.padding(horizontal = 6.dp, vertical = 2.dp),
                         )
                     }
@@ -290,7 +321,7 @@ fun DevicesSheet(onDismiss: () -> Unit) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)
-                    .clip(RoundedCornerShape(12.dp)).background(tone(0xFF333333))
+                    .clip(CardShape12).background(tone(0xFF333333))
                     .clickable { AudioRoute.openBluetooth(context) }.padding(14.dp),
             ) {
                 Icon(Icons.Default.Bluetooth, null, tint = Green, modifier = Modifier.size(26.dp))
@@ -328,21 +359,29 @@ internal fun streamingLabel(q: com.music.spotui.data.preferences.StreamingQualit
 @Composable
 fun QualitySheet(onDismiss: () -> Unit) {
     val local = com.music.spotui.di.LocalPlayer.active.value
-    val sourceLabel = if (local && com.music.spotui.di.LocalPlayer.current()?.uri?.scheme == "file") playingSourceLabel() else ""
-    // Read again when another source plays the song (picked below, see SourcePicker).
+    val webYtm = com.music.spotui.di.YtmWebPlayback.active
     val answers = com.music.spotui.extensions.ExtensionAudio.answers.intValue
-    val now by androidx.compose.runtime.produceState<String?>(null, local, answers) {
-        value = if (local) {
-            val t = com.music.spotui.di.LocalPlayer.current()
-            val file = t?.let { com.music.spotui.data.offline.OfflineStore.byLocalId(it.id) }
-            file?.let { "${it.file.substringAfterLast('.').uppercase()} · ${it.source}" }
-                // A stream an extension gives: the quality it announced, as it said it.
-                ?: t?.uri?.takeIf { it.scheme == com.music.spotui.extensions.ExtensionAudio.SCHEME }
-                    ?.let { com.music.spotui.extensions.ExtensionAudio.qualityOf(it.lastPathSegment.orEmpty()) }
-                ?: ""
+    val qualityUri = SongPlayer.nowPlaying.value.uri
+    val now by androidx.compose.runtime.produceState<String?>(null, local, webYtm, answers, qualityUri) {
+        value = if (webYtm) "YouTube Music" else if (local) {
+            com.music.spotui.di.LocalPlayer.current()?.let(com.music.spotui.extensions.LocalAudioQuality::detailedLabel).orEmpty()
         } else {
-            val (bitrate, mime) = app.myspoti.host.android.MyspotiRuntime.spotify.player.audioInfo()
-            if (bitrate <= 0) "" else "${codecName(mime)} · ${bitrate / 1000} kbit/s"
+            val (bitrate, mime) = app.myspoti.host.android.MyspotiRuntime.spotify.player.audioInfo(qualityUri)
+            if (bitrate <= 0 || mime.isBlank()) "" else "${codecName(mime)} · ${bitrate / 1000} kbit/s"
+        }
+        if (local) {
+            repeat(16) {
+                if (com.music.spotui.di.LocalPlayer.audioFormat() != null) return@produceState
+                kotlinx.coroutines.delay(250L)
+                value = com.music.spotui.di.LocalPlayer.current()?.let(com.music.spotui.extensions.LocalAudioQuality::detailedLabel).orEmpty()
+            }
+        } else if (!webYtm) {
+            repeat(QUALITY_TRIES) {
+                if (!value.isNullOrBlank()) return@produceState
+                kotlinx.coroutines.delay(2000)
+                val (bitrate, mime) = app.myspoti.host.android.MyspotiRuntime.spotify.player.audioInfo(qualityUri)
+                if (bitrate > 0 && mime.isNotBlank()) value = "${codecName(mime)} · ${bitrate / 1000} kbit/s"
+            }
         }
     }
     com.music.spotui.ui.components.LookSheet(onDismissRequest = onDismiss, containerColor = SheetColor) {
@@ -358,11 +397,6 @@ fun QualitySheet(onDismiss: () -> Unit) {
                 },
                 color = Green, fontSize = 15.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
             )
-            if (sourceLabel.isNotBlank()) {
-                // The player may ellipsize the source; the sheet shows the complete label.
-                Text(sourceLabel, color = AppText, fontSize = 15.sp,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
-            }
             // A song an extension gives: the sources asked for it, and why this one plays.
             val extId = if (local) com.music.spotui.di.LocalPlayer.current()?.uri
                 ?.takeIf { it.scheme == com.music.spotui.extensions.ExtensionAudio.SCHEME }?.lastPathSegment else null
@@ -375,7 +409,7 @@ fun QualitySheet(onDismiss: () -> Unit) {
             // Another audio source for this song and the next ones, until the app restarts.
             SourcePicker(Modifier.padding(top = 12.dp))
             // The level of the network in use now (Wi-Fi and mobile data each keep their own).
-            if (!local) StreamingQualityPicker(Modifier.padding(top = 12.dp), cellular = com.music.spotui.data.DataSaver.metered,
+            if (!local && !webYtm) StreamingQualityPicker(Modifier.padding(top = 12.dp), cellular = com.music.spotui.data.DataSaver.metered,
                 title = if (com.music.spotui.data.DataSaver.metered) R.string.quality_streaming_cell_title else R.string.quality_streaming_wifi_title)
         }
     }
@@ -475,11 +509,14 @@ private fun joinJam(context: android.content.Context, raw: String, onDismiss: ()
 /** Jam invite codes: `open.spotify.com/socialsession/<token>`, or a spotify.link short link to it. */
 private object JamLinks {
     private val http = okhttp3.OkHttpClient.Builder().followRedirects(true).build()
+    private val SocialSessionUrlRegex = Regex("socialsession/([A-Za-z0-9_-]+)")
+    private val SocialSessionUriRegex = Regex("spotify:socialsession:([A-Za-z0-9_-]+)")
+    private val SocialSessionHtmlRegex = Regex("https://open\\.spotify\\.com/socialsession/[A-Za-z0-9_-]+")
 
     suspend fun token(raw: String): String? {
         val url = if (raw.contains("spotify.link") || raw.contains("spoti.fi")) resolve(raw) ?: raw else raw
-        Regex("socialsession/([A-Za-z0-9_-]+)").find(url)?.let { return it.groupValues[1] }
-        Regex("spotify:socialsession:([A-Za-z0-9_-]+)").find(url)?.let { return it.groupValues[1] }
+        SocialSessionUrlRegex.find(url)?.let { return it.groupValues[1] }
+        SocialSessionUriRegex.find(url)?.let { return it.groupValues[1] }
         return null
     }
 
@@ -490,7 +527,7 @@ private object JamLinks {
                 val final = r.request.url.toString()
                 // Some short links answer with a page that holds the target in a meta refresh / link.
                 if (final.contains("socialsession")) final
-                else Regex("https://open\\.spotify\\.com/socialsession/[A-Za-z0-9_-]+").find(r.body.string())?.value ?: final
+                else SocialSessionHtmlRegex.find(r.body.string())?.value ?: final
             }
         }.getOrNull()
     }
@@ -626,7 +663,7 @@ private fun PillButton(label: String, onClick: () -> Unit) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .clip(RoundedCornerShape(50))
+            .clip(PillShape)
             .background(tone(0xFF3E3E3E))
             .clickable(onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 8.dp),
@@ -659,20 +696,32 @@ internal fun queueTopInViewport(
 }
 
 /** The y (in the queue block) of the gap [item] would drop into from [centerY]; mirrors the drop's own placement. */
+internal fun queueDropGap(firstRow: Int, rowCount: Int, sourceRow: Int, slot: Int): Int? {
+    val inSection = sourceRow >= firstRow && sourceRow < firstRow + rowCount
+    val remaining = rowCount - if (inSection) 1 else 0
+    if (remaining <= 0) return null
+    val clamped = slot.coerceIn(0, remaining)
+    if (clamped == remaining) {
+        return firstRow + rowCount - if (inSection && sourceRow == firstRow + rowCount - 1) 1 else 0
+    }
+    val index = firstRow + clamped
+    return index + if (inSection && index >= sourceRow) 1 else 0
+}
+
 private fun dropLineY(
-    entries: List<QEntry>, item: SongPlayer.QueueItem, fromQueued: Boolean, centerY: Float,
-    headerPx: Float, rowPx: Float, topOf: (Int) -> Float,
+    from: Int, fromQueued: Boolean, centerY: Float, queuedCount: Int, nextCount: Int,
+    nextHeaderIndex: Int, headerPx: Float, rowPx: Float, tops: FloatArray,
 ): Float? {
-    val rowsOf = { queuedSection: Boolean -> entries.filterIsInstance<QEntry.Row>().filter { it.queued == queuedSection }.map { it.item } }
-    fun rowTop(target: SongPlayer.QueueItem) = topOf(entries.indexOfFirst { it is QEntry.Row && it.item == target })
-    val nextHeaderIndex = entries.indexOfFirst { it is QEntry.Header && !it.queuedSection }
-    val nextHeaderMid = if (nextHeaderIndex >= 0) topOf(nextHeaderIndex) + headerPx / 2 else Float.MAX_VALUE
+    val last = tops.lastIndex
+    val nextHeaderMid = if (nextHeaderIndex >= 0) tops[nextHeaderIndex.coerceIn(0, last)] + headerPx / 2 else Float.MAX_VALUE
     val toQueue = centerY < nextHeaderMid
-    val others = rowsOf(toQueue) - item
-    if (others.isEmpty()) return if (toQueue && !fromQueued) 0f else null
-    val slot = if (toQueue) ((centerY - headerPx) / rowPx).toInt().coerceIn(0, others.size)
-        else ((centerY - (topOf(nextHeaderIndex) + headerPx)) / rowPx).toInt().coerceIn(0, others.size)
-    return if (slot < others.size) rowTop(others[slot]) else rowTop(others.last()) + rowPx
+    val firstRow = if (toQueue) 1 else nextHeaderIndex + 1
+    val count = if (toQueue) queuedCount else nextCount
+    if (count == 0) return if (toQueue && !fromQueued) 0f else null
+    val startY = if (toQueue) headerPx else tops[nextHeaderIndex.coerceIn(0, last)] + headerPx
+    val slot = ((centerY - startY) / rowPx).toInt()
+    val gap = queueDropGap(firstRow, count, from, slot) ?: return null
+    return tops[gap.coerceIn(0, last)]
 }
 
 private sealed class QEntry {
@@ -703,8 +752,8 @@ private fun QueueList(
     var queued by remember(q.queued) { mutableStateOf(q.queued) }
     var nextUp by remember(q.nextUp) { mutableStateOf(q.nextUp) }
     var dragging by remember { mutableStateOf<SongPlayer.QueueItem?>(null) }
-    var dragOffset by remember { mutableStateOf(0f) }
-    var lastSlot by remember { mutableStateOf(-1) }
+    var dragOffset by remember { mutableFloatStateOf(0f) }
+    var lastSlot by remember { mutableIntStateOf(-1) }
     var autoScrollJob by remember { mutableStateOf<Job?>(null) }
 
     // Kept while the drag moves: dragOffset recomposes this on every pointer move.
@@ -852,21 +901,38 @@ private fun QueueList(
 
     // Where the dragged song would land if let go: a thin accent bar between two rows, worked
     // out exactly as [drop] places it.
+    val nextHeader = remember(entries) { entries.indexOfFirst { it is QEntry.Header && !it.queuedSection } }
+    val rowIndices = remember(entries) { buildMap { entries.forEachIndexed { index, entry -> if (entry is QEntry.Row && !containsKey(entry.item)) put(entry.item, index) } } }
     val accent = com.music.spotui.ui.theme.AppAccent
+    val dropBarColor = remember(accent) { androidx.compose.ui.graphics.lerp(accent, Color.Black, 0.35f).copy(alpha = 0.8f) }
     val dropBar = Modifier.drawWithContent {
         drawContent()
         val item = dragging ?: return@drawWithContent
-        val from = entries.indexOfFirst { it is QEntry.Row && it.item == item }
+        val from = rowIndices[item] ?: return@drawWithContent
         if (from < 0) return@drawWithContent
-        val y = dropLineY(entries, item, (entries[from] as QEntry.Row).queued, topOf(from) + dragOffset + rowPx / 2, headerPx, rowPx, ::topOf)
+        val y = dropLineY(from, (entries[from] as QEntry.Row).queued, topOf(from) + dragOffset + rowPx / 2, queued.size, nextUp.size, nextHeader, headerPx, rowPx, tops)
             ?: return@drawWithContent
         val inset = 20.dp.toPx()
         val h = 1.5.dp.toPx()
-        drawRoundRect(androidx.compose.ui.graphics.lerp(accent, Color.Black, 0.35f).copy(alpha = 0.8f), topLeft = androidx.compose.ui.geometry.Offset(inset, y - h / 2),
+        drawRoundRect(dropBarColor, topLeft = androidx.compose.ui.geometry.Offset(inset, y - h / 2),
             size = androidx.compose.ui.geometry.Size(size.width - inset * 2, h), cornerRadius = androidx.compose.ui.geometry.CornerRadius(h / 2))
+    }
+    val rowKeys = remember(entries) {
+        val counts = mutableMapOf<String, Int>()
+        entries.map { e ->
+            val base = when (e) {
+                is QEntry.Header -> "header:${e.queuedSection}"
+                is QEntry.Row -> "row:${e.queued}:${e.item.uri}:${e.item.uid}"
+            }
+            val occurrence = counts.getOrDefault(base, 0)
+            counts[base] = occurrence + 1
+            "$base:$occurrence"
+        }
     }
     Column(dropBar) {
         entries.forEachIndexed { index, e ->
+            // UID identifies duplicate occurrences of the same song. Unknown UIDs use a local slot.
+            key(rowKeys[index]) {
             when (e) {
                 is QEntry.Header -> Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -959,6 +1025,7 @@ private fun QueueList(
                     }
                 }
             }
+            }
         }
     }
 }
@@ -1043,7 +1110,7 @@ private fun QueueSheetRow(
         leading()
         GlideImage(
             model = song.coverUri, contentDescription = "", contentScale = ContentScale.Crop,
-            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(4.dp)),
+            modifier = Modifier.size(48.dp).clip(CoverShape4),
         )
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -1079,7 +1146,7 @@ private fun QueueAction(icon: ImageVector, label: String, active: Boolean, modif
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(ActionShape8)
             .background(tone(0xFF3E3E3E))
             .clickable(onClick = onClick)
             .padding(vertical = 10.dp),

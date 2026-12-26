@@ -19,11 +19,25 @@ sealed interface RuntimeShaderCache {
     fun obtainRuntimeShader(key: String, @Language("AGSL") string: String): RuntimeShader
 }
 
-internal class RuntimeShaderCacheImpl : RuntimeShaderCache {
+internal object SharedRuntimeShaderCache : RuntimeShaderCache {
 
     private val runtimeShaders = mutableMapOf<String, RuntimeShader>()
 
     override fun obtainRuntimeShader(key: String, string: String): RuntimeShader {
+        check(android.os.Build.VERSION.SDK_INT >= 33)
+        return synchronized(runtimeShaders) {
+            runtimeShaders.getOrPut(key) { RuntimeShader(string) }
+        }
+    }
+}
+
+internal class RuntimeShaderCacheImpl : RuntimeShaderCache {
+
+    // Per-node shader instances prevent concurrent backdrop nodes from clobbering mutable uniforms.
+    private val runtimeShaders = mutableMapOf<String, RuntimeShader>()
+
+    override fun obtainRuntimeShader(key: String, string: String): RuntimeShader {
+        check(android.os.Build.VERSION.SDK_INT >= 33)
         return runtimeShaders.getOrPut(key) { RuntimeShader(string) }
     }
 

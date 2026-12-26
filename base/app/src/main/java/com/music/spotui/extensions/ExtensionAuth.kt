@@ -6,8 +6,10 @@ import android.os.Message
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import app.myspoti.host.android.suppressRequestedWithHeader
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -50,6 +52,7 @@ import androidx.webkit.WebViewFeature
 import app.myspoti.engine.R
 import app.myspoti.extensions.AuthRequest
 import app.myspoti.extensions.AuthResult
+import app.myspoti.extensions.SafeNet
 import com.music.spotui.ui.theme.AppMuted
 import com.music.spotui.ui.theme.AppText
 import com.music.spotui.ui.theme.tone
@@ -81,6 +84,7 @@ object ExtensionAuth {
 
     /** Shows [request] for [extensionId]; its id. Throws when it cannot be shown now. */
     fun open(extensionId: String, request: AuthRequest): String {
+        request.checked()
         check(WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
             "this phone's WebView cannot keep sign-in pages apart (update Android System WebView)"
         }
@@ -193,6 +197,7 @@ private fun authView(ctx: android.content.Context, o: ExtensionAuth.Open, onHost
         setSupportMultipleWindows(true)
         setGeolocationEnabled(false)
     }
+    view.suppressRequestedWithHeader()
 
     /** The callback, reached by a link, a redirect, a form or a window.open: the page closes on it. */
     fun reached(url: String): Boolean {
@@ -201,16 +206,36 @@ private fun authView(ctx: android.content.Context, o: ExtensionAuth.Open, onHost
         return true
     }
 
-    /** Only web pages in this view: no app, intent or file scheme leaves it. */
-    fun refused(uri: android.net.Uri) = uri.scheme != "https" && uri.scheme != "http"
+    /** Only public https pages in this view: no cleartext http, local/LAN addresses, app, intent or file schemes. */
+    fun refused(uri: android.net.Uri): Boolean {
+        if (uri.scheme?.lowercase() != "https") return true
+        val host = uri.host
+        return host.isNullOrBlank() || SafeNet.isPrivateHost(host)
+    }
+
+    /** Blocks subresource/fetch requests to cleartext http or private/local hosts while permitting data:/blob:/about:. */
+    fun blockedSubresource(uri: android.net.Uri): Boolean {
+        val scheme = uri.scheme?.lowercase() ?: return true
+        if (scheme == "data" || scheme == "blob" || scheme == "about") return false
+        if (scheme != "https") return true
+        val host = uri.host ?: return true
+        return SafeNet.isPrivateHost(host)
+    }
+
+    fun forbiddenResponse(): WebResourceResponse =
+        WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)))
 
     view.webViewClient = object : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
             reached(request.url.toString()) || refused(request.url)
 
+        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+            if (blockedSubresource(request.url)) forbiddenResponse() else null
+
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
             // A form POSTed to an https callback does not go through shouldOverrideUrlLoading.
             if (reached(url)) { view.stopLoading(); return }
+            if (url != "about:blank" && refused(android.net.Uri.parse(url))) { view.stopLoading(); return }
             runCatching { java.net.URI(url).host }.getOrNull()?.let(onHost)
         }
 
@@ -228,6 +253,7 @@ private fun authView(ctx: android.content.Context, o: ExtensionAuth.Open, onHost
             val probe = WebView(view.context)
             // The same profile: even the first request of the new window never carries other cookies.
             WebViewCompat.setProfile(probe, ExtensionAuth.profile(o.extensionId))
+            probe.suppressRequestedWithHeader()
             probe.webViewClient = object : WebViewClient() {
                 private var taken = false
                 private fun take(url: String) {
@@ -238,6 +264,8 @@ private fun authView(ctx: android.content.Context, o: ExtensionAuth.Open, onHost
                     probe.post { probe.destroy() }
                 }
                 override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean { take(request.url.toString()); return true }
+                override fun shouldInterceptRequest(v: WebView, request: WebResourceRequest): WebResourceResponse? =
+                    if (blockedSubresource(request.url)) forbiddenResponse() else null
                 override fun onPageStarted(v: WebView, url: String, favicon: Bitmap?) { if (url != "about:blank") take(url) }
             }
             (resultMsg.obj as WebView.WebViewTransport).webView = probe

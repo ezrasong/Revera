@@ -36,6 +36,7 @@ class YtmAccount(
     val actions = YtmActions(api, home::changed)
     val library = YtmLibrary(api, home = home)
     val metadata = YtmMetadata(api)
+    val librarySync = YtmLibrarySync(api)
 
     suspend fun recommendations(): List<YtmParse.RecommendationShelf> = YtmParse.home(api.browse("FEmusic_home"))
 
@@ -53,6 +54,8 @@ class YtmAccount(
     suspend fun signOut() {
         home.clear()
         actions.clear()
+        library.invalidate()
+        api.invalidateCookies()
         cookies.clear()
         _signedIn.value = false
         host.navigate(Ytm.HOME_URL)

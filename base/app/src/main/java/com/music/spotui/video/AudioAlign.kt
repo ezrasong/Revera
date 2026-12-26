@@ -165,7 +165,10 @@ object AudioAlign {
                     runCatching { decoder.release() }
                     released.countDown()
                 }
-                released.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                // runInterruptible may interrupt the decode wait. Do not skip extractor/thread
+                // cleanup if another interrupt arrives while waiting for codec teardown.
+                try { released.await(5, java.util.concurrent.TimeUnit.SECONDS) }
+                catch (_: InterruptedException) { Thread.currentThread().interrupt() }
             } else if (decoder != null) {
                 runCatching { decoder.stop() }
                 runCatching { decoder.release() }
@@ -253,41 +256,83 @@ object AudioAlign {
         fun size() = n
     }
 
-    // ── FFT (in place, radix 2) ──
+    // ── FFT (in place, radix 2, precomputed twiddle & bit-reversal tables) ──
 
-    private fun fft(re: DoubleArray, im: DoubleArray, inverse: Boolean) {
-        val n = re.size
-        var j = 0
-        for (i in 1 until n) {
-            var bit = n shr 1
-            while (j and bit != 0) { j = j xor bit; bit = bit shr 1 }
-            j = j xor bit
-            if (i < j) {
-                var t = re[i]; re[i] = re[j]; re[j] = t
-                t = im[i]; im[i] = im[j]; im[j] = t
+    private class FftPlan(val n: Int) {
+        private val bitRev = IntArray(n)
+        private val cosFwd = DoubleArray(n / 2)
+        private val sinFwd = DoubleArray(n / 2)
+        private val cosInv = DoubleArray(n / 2)
+        private val sinInv = DoubleArray(n / 2)
+
+        init {
+            var j = 0
+            for (i in 1 until n) {
+                var bit = n shr 1
+                while (j and bit != 0) { j = j xor bit; bit = bit shr 1 }
+                j = j xor bit
+                bitRev[i] = j
+            }
+            for (k in 0 until n / 2) {
+                val ang = 2.0 * PI * k / n
+                val c = cos(ang)
+                val s = sin(ang)
+                cosFwd[k] = c; sinFwd[k] = -s
+                cosInv[k] = c; sinInv[k] = s
             }
         }
-        var len = 2
-        while (len <= n) {
-            val ang = 2 * PI / len * (if (inverse) 1 else -1)
-            val wr = cos(ang); val wi = sin(ang)
-            var i = 0
-            while (i < n) {
-                var cr = 1.0; var ci = 0.0
-                for (k in 0 until len / 2) {
-                    val a = i + k; val b = a + len / 2
-                    val xr = re[b] * cr - im[b] * ci
-                    val xi = re[b] * ci + im[b] * cr
-                    re[b] = re[a] - xr; im[b] = im[a] - xi
-                    re[a] += xr; im[a] += xi
-                    val nr = cr * wr - ci * wi
-                    ci = cr * wi + ci * wr; cr = nr
+
+        fun transform(re: DoubleArray, im: DoubleArray, inverse: Boolean) {
+            for (i in 1 until n) {
+                val j = bitRev[i]
+                if (i < j) {
+                    var t = re[i]; re[i] = re[j]; re[j] = t
+                    t = im[i]; im[i] = im[j]; im[j] = t
                 }
-                i += len
             }
-            len = len shl 1
+            val cosTab = if (inverse) cosInv else cosFwd
+            val sinTab = if (inverse) sinInv else sinFwd
+            var len = 2
+            while (len <= n) {
+                val half = len shr 1
+                val step = n / len
+                var i = 0
+                while (i < n) {
+                    var tw = 0
+                    for (k in 0 until half) {
+                        val a = i + k
+                        val b = a + half
+                        val cr = cosTab[tw]
+                        val ci = sinTab[tw]
+                        val xr = re[b] * cr - im[b] * ci
+                        val xi = re[b] * ci + im[b] * cr
+                        re[b] = re[a] - xr; im[b] = im[a] - xi
+                        re[a] += xr; im[a] += xi
+                        tw += step
+                    }
+                    i += len
+                }
+                len = len shl 1
+            }
+            if (inverse) {
+                val invN = 1.0 / n
+                for (i in 0 until n) { re[i] *= invN; im[i] *= invN }
+            }
         }
-        if (inverse) for (i in 0 until n) { re[i] /= n; im[i] /= n }
+    }
+
+    private val featureFftPlan: FftPlan by lazy { FftPlan(N) }
+    private val hannWindow: DoubleArray by lazy {
+        DoubleArray(N) { 0.5 - 0.5 * cos(2 * PI * it / (N - 1)) }
+    }
+    private val binOfBand: IntArray by lazy {
+        val edges = DoubleArray(BANDS + 1) { 80.0 * Math.pow(5000.0 / 80.0, it.toDouble() / BANDS) }
+        IntArray(N / 2 + 1) { b ->
+            val f = b.toDouble() * SR / N
+            var band = -1
+            for (i in 0 until BANDS) if (f >= edges[i] && f < edges[i + 1]) { band = i; break }
+            band
+        }
     }
 
     // ── Features ──
@@ -295,34 +340,43 @@ object AudioAlign {
     /** [frames][BANDS] spectral flux, z-scored per band. */
     fun features(x: FloatArray): Array<DoubleArray> {
         val nf = if (x.size < N) 0 else 1 + (x.size - N) / HOP
-        val win = DoubleArray(N) { 0.5 - 0.5 * cos(2 * PI * it / (N - 1)) }
-        val edges = DoubleArray(BANDS + 1) { 80.0 * Math.pow(5000.0 / 80.0, it.toDouble() / BANDS) }
-        val binOf = IntArray(N / 2 + 1) { b ->
-            val f = b.toDouble() * SR / N
-            var band = -1
-            for (i in 0 until BANDS) if (f >= edges[i] && f < edges[i + 1]) { band = i; break }
-            band
-        }
+        if (nf == 0) return emptyArray()
+        val win = hannWindow
+        val binOf = binOfBand
         val out = Array(nf) { DoubleArray(BANDS) }
         val re = DoubleArray(N); val im = DoubleArray(N)
         val prev = DoubleArray(BANDS)
+        val e = DoubleArray(BANDS)
         for (fr in 0 until nf) {
             if (Thread.currentThread().isInterrupted) throw InterruptedException("Audio feature extraction interrupted")
             val off = fr * HOP
             for (i in 0 until N) { re[i] = x[off + i] * win[i]; im[i] = 0.0 }
-            fft(re, im, false)
-            val e = DoubleArray(BANDS)
+            featureFftPlan.transform(re, im, false)
+            java.util.Arrays.fill(e, 0.0)
             for (b in 0..N / 2) { val band = binOf[b]; if (band >= 0) e[band] += re[b] * re[b] + im[b] * im[b] }
+            val row = out[fr]
             for (k in 0 until BANDS) {
                 val v = ln(1 + e[k] * 1e3)
-                out[fr][k] = if (fr == 0) 0.0 else v - prev[k]
+                row[k] = if (fr == 0) 0.0 else v - prev[k]
                 prev[k] = v
             }
         }
-        for (k in 0 until BANDS) {
-            var m = 0.0; for (f in out) m += f[k]; m /= max(1, nf)
-            var s = 0.0; for (f in out) s += (f[k] - m) * (f[k] - m); s = sqrt(s / max(1, nf)) + 1e-6
-            for (f in out) f[k] = (f[k] - m) / s
+        val mean = DoubleArray(BANDS)
+        for (f in out) {
+            for (k in 0 until BANDS) mean[k] += f[k]
+        }
+        val invNf = 1.0 / max(1, nf)
+        for (k in 0 until BANDS) mean[k] *= invNf
+        val variance = DoubleArray(BANDS)
+        for (f in out) {
+            for (k in 0 until BANDS) {
+                val d = f[k] - mean[k]
+                variance[k] += d * d
+            }
+        }
+        val invStd = DoubleArray(BANDS) { k -> 1.0 / (sqrt(variance[k] * invNf) + 1e-6) }
+        for (f in out) {
+            for (k in 0 until BANDS) f[k] = (f[k] - mean[k]) * invStd[k]
         }
         return out
     }
@@ -337,57 +391,97 @@ object AudioAlign {
         val m = video.size
         if (song.size < w || m < w) return@coroutineScope TimeMap(emptyList(), 0.0)
         var nfft = 1; while (nfft < m + w) nfft = nfft shl 1
+        val plan = FftPlan(nfft)
+        val workers = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
         // Spectra of each video band, once.
         val refRe = Array(BANDS) { DoubleArray(nfft) }
         val refIm = Array(BANDS) { DoubleArray(nfft) }
-        (0 until BANDS).map { b ->
+        val nextBand = java.util.concurrent.atomic.AtomicInteger(0)
+        (0 until min(workers, BANDS)).map {
             async(Dispatchers.Default) {
-                currentCoroutineContext().ensureActive()
-                for (i in 0 until m) refRe[b][i] = video[i][b]
-                fft(refRe[b], refIm[b], false)
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val b = nextBand.getAndIncrement()
+                    if (b >= BANDS) break
+                    for (i in 0 until m) refRe[b][i] = video[i][b]
+                    plan.transform(refRe[b], refIm[b], false)
+                }
             }
         }.awaitAll()
         // Energy of every video window, for the normalisation.
         val cum = DoubleArray(m + 1)
         for (i in 0 until m) { var e = 0.0; for (b in 0 until BANDS) e += video[i][b] * video[i][b]; cum[i + 1] = cum[i] + e }
         val starts = (0..(song.size - w) step step).toList()
-        val cands = starts.map { st ->
+        val candsOut = arrayOfNulls<List<Cand>>(starts.size)
+        val nextWindow = java.util.concurrent.atomic.AtomicInteger(0)
+        val scoreLen = m - w + 1
+        val invVideoNorm = DoubleArray(scoreLen) { i -> 1.0 / (sqrt(max(0.0, cum[i + w] - cum[i])) + 1e-6) }
+        val minDist = 1.0 / FRAME_S
+        (0 until min(workers, starts.size)).map {
             async(Dispatchers.Default) {
-                currentCoroutineContext().ensureActive()
-                // Window, z-scored as a whole.
-                var mean = 0.0
-                for (i in 0 until w) for (b in 0 until BANDS) mean += song[st + i][b]
-                mean /= (w * BANDS)
-                var ss = 0.0
-                val wz = Array(w) { i -> DoubleArray(BANDS) { b -> (song[st + i][b] - mean).also { ss += it * it } } }
-                val wn = sqrt(ss) + 1e-6
+                val wz = Array(w) { DoubleArray(BANDS) }
                 val accRe = DoubleArray(nfft); val accIm = DoubleArray(nfft)
                 val re = DoubleArray(nfft); val im = DoubleArray(nfft)
-                for (b in 0 until BANDS) {
+                val score = DoubleArray(scoreLen)
+                while (true) {
                     currentCoroutineContext().ensureActive()
-                    java.util.Arrays.fill(re, 0.0); java.util.Arrays.fill(im, 0.0)
-                    for (i in 0 until w) re[i] = wz[i][b]
-                    fft(re, im, false)
-                    val rr = refRe[b]; val ri = refIm[b]
-                    for (k in 0 until nfft) {
-                        // ref * conj(win)
-                        accRe[k] += rr[k] * re[k] + ri[k] * im[k]
-                        accIm[k] += ri[k] * re[k] - rr[k] * im[k]
+                    val idx = nextWindow.getAndIncrement()
+                    if (idx >= starts.size) break
+                    val st = starts[idx]
+                    // Window, z-scored as a whole.
+                    var mean = 0.0
+                    for (i in 0 until w) for (b in 0 until BANDS) mean += song[st + i][b]
+                    mean /= (w * BANDS)
+                    var ss = 0.0
+                    for (i in 0 until w) {
+                        val row = wz[i]; val src = song[st + i]
+                        for (b in 0 until BANDS) {
+                            val d = src[b] - mean
+                            row[b] = d
+                            ss += d * d
+                        }
                     }
+                    val wn = sqrt(ss) + 1e-6
+                    java.util.Arrays.fill(accRe, 0.0); java.util.Arrays.fill(accIm, 0.0)
+                    for (b in 0 until BANDS) {
+                        currentCoroutineContext().ensureActive()
+                        java.util.Arrays.fill(re, 0.0); java.util.Arrays.fill(im, 0.0)
+                        for (i in 0 until w) re[i] = wz[i][b]
+                        plan.transform(re, im, false)
+                        val rr = refRe[b]; val ri = refIm[b]
+                        for (k in 0 until nfft) {
+                            // ref * conj(win)
+                            accRe[k] += rr[k] * re[k] + ri[k] * im[k]
+                            accIm[k] += ri[k] * re[k] - rr[k] * im[k]
+                        }
+                    }
+                    plan.transform(accRe, accIm, true)
+                    val invWn = 1.0 / wn
+                    for (i in 0 until scoreLen) {
+                        score[i] = accRe[i] * invVideoNorm[i] * invWn
+                    }
+                    // Top 5 peaks, at least 1 s apart (linear scan, no boxed Ints or full sort).
+                    val picked = ArrayList<Cand>(5)
+                    repeat(5) {
+                        var bestIdx = -1
+                        var bestVal = Double.NEGATIVE_INFINITY
+                        for (i in 0 until scoreLen) {
+                            val v = score[i]
+                            if (v > bestVal) {
+                                var far = true
+                                for (p in picked) {
+                                    if (abs(p.videoFrame - i) <= minDist) { far = false; break }
+                                }
+                                if (far) { bestVal = v; bestIdx = i }
+                            }
+                        }
+                        if (bestIdx >= 0) picked.add(Cand(bestIdx, bestVal))
+                    }
+                    candsOut[idx] = picked
                 }
-                fft(accRe, accIm, true)
-                val n = m - w + 1
-                val score = DoubleArray(n) { i -> accRe[i] / ((sqrt(max(0.0, cum[i + w] - cum[i])) + 1e-6) * wn) }
-                // Top 5 peaks, at least 1 s apart.
-                val picked = ArrayList<Cand>()
-                val order = (0 until n).sortedByDescending { score[it] }
-                for (i in order) {
-                    if (picked.size == 5) break
-                    if (picked.all { abs(it.videoFrame - i) > (1.0 / FRAME_S) }) picked.add(Cand(i, score[i]))
-                }
-                picked
             }
         }.awaitAll()
+        val cands = candsOut.map { it.orEmpty() }
         // Dynamic programming over the candidates: maximise the matched score, the
         // video only moves forward, offset changes cost 0.6, and up to 3 ambiguous
         // windows (repeated choruses…) may be skipped at 0.35 each.

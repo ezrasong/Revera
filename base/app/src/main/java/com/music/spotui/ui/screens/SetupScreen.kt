@@ -266,7 +266,9 @@ private fun AccountStep(onNext: () -> Unit, beforeSignIn: Boolean = false) {
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        CardTitle(com.music.spotui.ui.components.accountProviderLabel(id))
+                        if (id == app.myspoti.api.account.AccountProviders.SPOTIFY) {
+                            com.music.spotui.ui.components.SpotifyLogo(if (isImmersive()) Immersive.Page else com.music.spotui.ui.theme.AppBackground)
+                        } else CardTitle(com.music.spotui.ui.components.accountProviderLabel(id))
                         CardDetail(detail)
                     }
                     if (selected) Icon(Icons.Default.CheckCircle, contentDescription = null, tint = accent, modifier = Modifier.padding(start = 12.dp).size(26.dp))

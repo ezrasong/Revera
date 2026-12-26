@@ -305,6 +305,20 @@ class SessionTest {
     }
 
     @Test
+    fun previous_behind_next_uses_the_new_track_position() = runTest {
+        val rig = playing(this)
+        rig.engine.skipNext()
+        val back = launch { rig.engine.previous() }
+        runCurrent()
+        assertFalse(back.isCompleted)
+        rig.engine.handleDealerFrame(rig.replaceState(rig.advanceOf(2), paused = false, seekTo = 0))
+        runCurrent()
+        assertTrue(back.isCompleted)
+        val last = rig.http.requests.last { "/player/command/" in it.url }
+        assertEquals("skip_prev", rig.http.json(last).str("command", "endpoint"))
+    }
+
+    @Test
     fun skip_to_the_preloaded_next_track() = runTest {
         val rig = playing(this)
         val resolves = rig.http.count("/storage-resolve/")
@@ -577,6 +591,33 @@ class SessionTest {
         assertEquals(listOf("skip_next"), commands)
         assertTrue(rig.player.loaded?.trackUri != null)
         assertTrue(rig.player.loaded?.trackUri != rig.trackUriOf(2))
+    }
+
+    @Test
+    fun single_ad_without_followup_has_a_bounded_recovery() = runTest {
+        val rig = Rig(backgroundScope)
+        val events = ArrayList<EngineEvent>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { rig.engine.events.collect { events += it } }
+        rig.start()
+        rig.engine.handleDealerFrame(rig.replaceState(2, paused = false).replace("\"content_type\":\"TRACK\"", "\"content_type\":\"AD\""))
+        advanceTimeBy(12_000)
+        assertEquals(1, events.filterIsInstance<EngineEvent.Failure>().count { it.message.startsWith("ad stalled") })
+        assertEquals(1, rig.http.count("/player/command/"))
+    }
+
+    @Test
+    fun device_change_cancels_a_pending_ad_recovery() = runTest {
+        val rig = Rig(backgroundScope)
+        val events = ArrayList<EngineEvent>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { rig.engine.events.collect { events += it } }
+        rig.start()
+        rig.engine.handleDealerFrame(rig.replaceState(2, paused = false).replace("\"content_type\":\"TRACK\"", "\"content_type\":\"AD\""))
+        runCurrent()
+        rig.engine.handleDealerFrame(rig.clearState())
+        advanceTimeBy(12_000)
+        assertTrue(rig.engine.playsElsewhere.value)
+        assertFalse(events.any { it is EngineEvent.Failure && "ad stalled" in it.message })
+        assertNull(rig.engine.now.value)
     }
 
     @Test

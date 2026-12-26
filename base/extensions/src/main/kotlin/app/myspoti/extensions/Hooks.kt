@@ -35,10 +35,10 @@ data class TrackInfo(
  * ([Line.voice]) and backing vocals ([Line.background]); a wrong type for one of them is ignored,
  * never an error.
  */
-data class LyricsResult(val provider: String, val synced: Boolean, val lines: List<Line>, val translationLanguage: String? = null) {
+data class LyricsResult(val provider: String, val synced: Boolean, val lines: List<Line>, val translationLanguage: String? = null, val language: String? = null, val colors: List<Int>? = null, val uncapped: Boolean = true) {
     data class Line(
         val startMs: Long, val endMs: Long?, val text: String, val words: List<Word>?,
-        val translation: String? = null, val romanization: String? = null, val voice: Int? = null, val background: String? = null,
+        val translation: String? = null, val romanization: String? = null, val voice: Int? = null, val background: String? = null, val backgroundWords: List<Word>? = null,
     )
     data class Word(val startMs: Long, val endMs: Long?, val text: String)
 
@@ -72,11 +72,18 @@ data class LyricsResult(val provider: String, val synced: Boolean, val lines: Li
                     ms(l["time"]) ?: 0, ms(l["end"]), text(l["text"]), words?.takeIf { it.isNotEmpty() },
                     translation = optText(l["translation"]), romanization = optText(l["romanization"]),
                     voice = voice(l["voice"]), background = optText(l["background"]),
+                    backgroundWords = (l["backgroundWords"] as? JsonArray)?.take(200)?.mapNotNull { w ->
+                        val wo = w as? JsonObject ?: return@mapNotNull null
+                        val time = ms(wo["time"]) ?: return@mapNotNull null
+                        Word(time, ms(wo["end"]), text(wo["text"]))
+                    }?.takeIf { it.isNotEmpty() },
                 )
             }
             val synced = (o["synced"] as? JsonPrimitive)?.booleanOrNull ?: raw.any { (it as JsonObject)["time"] != null }
             val language = (o["translationLanguage"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { LANGUAGE.matches(it) }
-            return LyricsResult(provider, synced, lines, language).takeIf { lines.any { it.text.isNotBlank() } }
+            val colors = (o["colors"] as? JsonArray)?.takeIf { it.size == 3 }?.mapNotNull { (it as? JsonPrimitive)?.longOrNull?.takeIf { n -> n in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() }?.toInt() }?.takeIf { it.size == 3 }
+            val sourceLanguage = (o["language"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { LANGUAGE.matches(it) }
+            return LyricsResult(provider, synced, lines, language, sourceLanguage, colors, (o["uncapped"] as? JsonPrimitive)?.booleanOrNull ?: true).takeIf { lines.any { it.text.isNotBlank() } }
         }
 
         private val LANGUAGE = Regex("[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8}){0,2}")
@@ -145,6 +152,8 @@ data class AudioStream(
     companion object {
         private const val MAX_MANIFEST = 1024 * 1024
         private const val MAX_SOURCE = 80
+        private val WHITESPACE = Regex("\\s+")
+        private val CODEC = Regex("[a-z0-9.+-]{1,16}")
 
         /**
          * `{ url | manifest, headers?, mimeType?, durationMs?, expiresInMs?, bitDepth?, sampleRate?, codec?, source?, recordingId? }`;
@@ -155,7 +164,7 @@ data class AudioStream(
             fun long(k: String) = (o[k] as? JsonPrimitive)?.let { p -> p.longOrNull ?: p.contentOrNull?.toDoubleOrNull()?.toLong() }
             val mime = (o["mimeType"] as? JsonPrimitive)?.contentOrNull
             val duration = (o["durationMs"] as? JsonPrimitive)?.longOrNull
-            val source = (o["source"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.replace(Regex("\\s+"), " ")?.trim()
+            val source = (o["source"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.replace(WHITESPACE, " ")?.trim()
                 ?.take(MAX_SOURCE)?.ifBlank { null }
             val recordingId = (o["recordingId"] as? JsonPrimitive)?.takeIf { it.isString }?.content
                 ?.takeIf { it.length in 1..128 && it.none { c -> c.isWhitespace() || c.isISOControl() } }
@@ -164,7 +173,7 @@ data class AudioStream(
                 expiresInMs = long("expiresInMs")?.coerceAtLeast(0),
                 bitDepth = long("bitDepth")?.toInt()?.takeIf { it in 8..32 },
                 sampleRate = long("sampleRate")?.toInt()?.takeIf { it in 8_000..768_000 },
-                codec = (o["codec"] as? JsonPrimitive)?.contentOrNull?.lowercase()?.takeIf { it.matches(Regex("[a-z0-9.+-]{1,16}")) },
+                codec = (o["codec"] as? JsonPrimitive)?.contentOrNull?.lowercase()?.takeIf { CODEC.matches(it) },
             )
             val manifest = (o["manifest"] as? JsonPrimitive)?.contentOrNull
             if (manifest != null) {
@@ -172,7 +181,7 @@ data class AudioStream(
                 if (manifest.length > MAX_MANIFEST) throw ExtensionException("audio-source: manifest over 1 MB")
                 val mpd = runCatching { String(java.util.Base64.getMimeDecoder().decode(manifest)) }.getOrNull()
                 if (mpd == null || !mpd.contains("<MPD")) throw ExtensionException("audio-source: manifest is not a base64 MPEG-DASH manifest")
-                Regex("(?:initialization|media)=\"([^\"]+)\"").findAll(mpd).forEach { checkUrl("audio-source", it.groupValues[1].replace("&amp;", "&")) }
+                extractMpdUrls(mpd).forEach { checkUrl("audio-source", it) }
                 return base.copy(manifest = manifest)
             }
             val url = (o["url"] as? JsonPrimitive)?.contentOrNull ?: return null
@@ -209,6 +218,65 @@ internal fun checkUrl(hook: String, url: String) {
     if (scheme != "https" && scheme != "http") throw ExtensionException("$hook: the url must be http(s)")
     val host = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull() ?: throw ExtensionException("$hook: not a URL")
     if (ExtensionRuntime.isPrivate(host)) throw ExtensionException("$hook: $host is a local address")
+}
+
+private val MPD_FACTORY: javax.xml.parsers.DocumentBuilderFactory by lazy {
+    javax.xml.parsers.DocumentBuilderFactory.newInstance().apply {
+        isNamespaceAware = false
+        isXIncludeAware = false
+        isExpandEntityReferences = false
+        runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+        runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+        runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+        runCatching { setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false) }
+    }
+}
+
+/**
+ * Parses an MPEG-DASH MPD XML document (with XXE/DOCTYPE disabled) and extracts all URLs that
+ * must be validated: `<BaseURL>` elements plus `initialization`, `media`, and `sourceURL` attributes.
+ */
+internal fun extractMpdUrls(mpd: String): List<String> {
+    if (mpd.contains("<!DOCTYPE", ignoreCase = true) || mpd.contains("<!ENTITY", ignoreCase = true)) {
+        throw ExtensionException("manifest: DOCTYPE and ENTITY declarations are not allowed")
+    }
+    val doc = runCatching {
+        MPD_FACTORY.newDocumentBuilder().parse(org.xml.sax.InputSource(java.io.StringReader(mpd)))
+    }.getOrElse { throw ExtensionException("manifest: not a valid MPEG-DASH XML", it) }
+    val root = doc.documentElement
+    if (root == null || root.tagName.substringAfter(':') != "MPD") {
+        throw ExtensionException("manifest: root element is not MPD")
+    }
+    val baseUrls = mutableListOf<String>()
+    val attrUrls = mutableListOf<String>()
+    fun walk(node: org.w3c.dom.Node) {
+        if (node.nodeType == org.w3c.dom.Node.ELEMENT_NODE) {
+            val el = node as org.w3c.dom.Element
+            if (el.tagName.substringAfter(':') == "BaseURL") {
+                val text = el.textContent?.trim().orEmpty()
+                if (text.isNotEmpty()) baseUrls += text
+            }
+            val attrs = el.attributes
+            for (i in 0 until attrs.length) {
+                val a = attrs.item(i)
+                val attrName = a.nodeName.substringAfter(':')
+                if (attrName == "initialization" || attrName == "media" || attrName == "sourceURL") {
+                    val v = a.nodeValue?.trim().orEmpty()
+                    if (v.isNotEmpty()) attrUrls += v
+                }
+            }
+        }
+        val children = node.childNodes
+        for (i in 0 until children.length) walk(children.item(i))
+    }
+    walk(root)
+    val out = mutableListOf<String>()
+    out += baseUrls
+    for (u in attrUrls) {
+        val hasScheme = u.startsWith("//") || u.indexOf(':').let { idx -> idx > 0 && u.indexOf('/').let { sl -> sl < 0 || idx < sl } }
+        if (hasScheme || baseUrls.isEmpty()) out += u
+    }
+    return out
 }
 
 /** Headers an extension may not set on a media request (the app or the transport sets them). */
@@ -292,6 +360,10 @@ data class DownloadFile(
             if (format == "dash-flac") {
                 if (manifest == null) throw ExtensionException("download-source: dash-flac needs \"manifest\" (base64)")
                 if (manifest.length > MAX_MANIFEST) throw ExtensionException("download-source: manifest over 1 MB")
+                val mpd = runCatching { String(java.util.Base64.getMimeDecoder().decode(manifest)) }.getOrNull()
+                if (mpd != null && mpd.contains("<MPD")) {
+                    extractMpdUrls(mpd).forEach { checkUrl("download-source", it) }
+                }
             } else {
                 url ?: return null
                 checkUrl("download-source", url)

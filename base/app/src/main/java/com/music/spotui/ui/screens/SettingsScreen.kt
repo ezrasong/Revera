@@ -1,10 +1,8 @@
 package com.music.spotui.ui.screens
-
 import com.music.spotui.data.preferences.TransitionPref.Mode as TransitionMode
 import com.music.spotui.ui.theme.tone
 import com.music.spotui.ui.theme.AppText
 import com.music.spotui.ui.theme.AppMuted
-
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,6 +40,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
@@ -58,8 +57,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import app.myspoti.engine.R
 import kotlinx.coroutines.launch
+import com.music.spotui.di.NativeAudio
 import com.music.spotui.ui.components.DownloadQualityPicker
+import com.music.spotui.ui.components.NormalizeVolumeOptions
 import com.music.spotui.ui.components.StreamingQualityPicker
+import com.music.spotui.ui.components.normalizeVolumeChoices
 import com.music.spotui.ui.theme.AppBackground
 
 /**
@@ -74,7 +76,8 @@ fun SettingsScreen(navController: NavController) {
     var passReceive by remember { mutableStateOf(false) }
     if (passSend) com.music.spotui.pass.PassSendFlow { passSend = false }
     if (passReceive) com.music.spotui.pass.PassReceiveDialog { passReceive = false }
-    // A page inside Settings (Transitions and AutoMix's options): its own screen, back returns to the tab.
+    var normalizationLevel by remember { mutableStateOf(NativeAudio.normalizationLevel) }
+    // A page inside Settings: back returns to the tab.
     var sub by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     androidx.activity.compose.BackHandler(enabled = sub != null) { sub = null }
     // One tab per group (see below); kept up here so a search hit can open one.
@@ -87,7 +90,14 @@ fun SettingsScreen(navController: NavController) {
             IconButton(onClick = { if (sub != null) sub = null else navController.popBackStack() }) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.accessibility_navigate_back), tint = AppText)
             }
-            Text(stringResource(when (sub) { SUB_TRANSITIONS -> R.string.settings_transitions_title; SUB_WALLPAPER -> R.string.wallpaper_title; SUB_THEMES -> R.string.themes_title; else -> R.string.settings_title }),
+            Text(stringResource(when (sub) {
+                "library-backup" -> R.string.library_sync_title
+                SUB_TRANSITIONS -> R.string.settings_transitions_title
+                SUB_NORMALIZE_VOLUME -> R.string.settings_normalize_volume_title
+                SUB_WALLPAPER -> R.string.wallpaper_title
+                SUB_THEMES -> R.string.themes_title
+                else -> R.string.settings_title
+            }),
                 color = AppText, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             if (sub == null) IconButton(onClick = { query = if (query == null) "" else null }) {
                 Icon(androidx.compose.material.icons.Icons.Default.Search, contentDescription = stringResource(R.string.settings_search), tint = AppText)
@@ -118,7 +128,10 @@ fun SettingsScreen(navController: NavController) {
                         Column(
                             Modifier.fillMaxWidth().clickable {
                                 query = null
-                                if (h.place == SUB_TRANSITIONS || h.place == SUB_WALLPAPER || h.place == SUB_THEMES) sub = h.place else tab = h.place.toInt()
+                                when (h.place) {
+                                    SUB_TRANSITIONS, SUB_NORMALIZE_VOLUME, SUB_WALLPAPER, SUB_THEMES -> sub = h.place
+                                    else -> tab = h.place.toInt()
+                                }
                             }.padding(horizontal = 20.dp, vertical = 10.dp),
                         ) {
                             Text(stringResource(h.title), color = AppText, fontSize = 16.sp)
@@ -129,9 +142,19 @@ fun SettingsScreen(navController: NavController) {
                 return@Column
             }
         }
-        if (sub == SUB_TRANSITIONS) {
+        if (sub == "library-backup") {
+            LibrarySyncScreen(back = { sub = null })
+            return@Column
+        }
+        if (sub == SUB_TRANSITIONS || sub == SUB_NORMALIZE_VOLUME) {
             Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).navigationBarsPadding()) {
-                TransitionsRow()
+                when (sub) {
+                    SUB_TRANSITIONS -> TransitionsRow()
+                    SUB_NORMALIZE_VOLUME -> NormalizeVolumeOptions(normalizationLevel) {
+                        normalizationLevel = it
+                        NativeAudio.setNormalizationLevel(ctx, it)
+                    }
+                }
                 Spacer(Modifier.height(com.music.spotui.ui.components.bottomBarsSpace()))
             }
             return@Column
@@ -195,6 +218,7 @@ fun SettingsScreen(navController: NavController) {
                 checked = com.music.spotui.data.preferences.LosslessWifiPref.on,
                 onChecked = { com.music.spotui.data.preferences.LosslessWifiPref.set(ctx, it) },
             )
+            com.music.spotui.ui.components.ClassicPrefetchSettings()
             OptionRow(
                 label = stringResource(R.string.wait_extensions_title),
                 detail = stringResource(R.string.wait_extensions_detail),
@@ -208,6 +232,12 @@ fun SettingsScreen(navController: NavController) {
                 StreamingQualityPicker(title = R.string.quality_streaming_wifi_title)
                 StreamingQualityPicker(cellular = true, title = R.string.quality_streaming_cell_title)
             }
+            PlaybackSettingsLink(
+                title = stringResource(R.string.settings_normalize_volume_title),
+                detail = stringResource(R.string.settings_normalize_volume_detail),
+                value = stringResource(normalizeVolumeChoices.getValue(normalizationLevel)),
+                onOpen = { sub = SUB_NORMALIZE_VOLUME },
+            )
             OptionRow(
                 label = stringResource(R.string.settings_autoplay_title),
                 detail = stringResource(R.string.settings_autoplay_detail),
@@ -243,7 +273,7 @@ fun SettingsScreen(navController: NavController) {
             }
             // What keeps the music going and what the headset buttons do.
             Section(R.string.settings_section_controls)
-            // The native engine plays the account's songs instead of the hidden page (on by default).
+            // The native engine plays the account's songs instead of the hidden page (off by default).
             var nativeAudio by remember { mutableStateOf(com.music.spotui.di.NativeAudio.enabled) }
             OptionRow(
                 label = stringResource(R.string.settings_native_audio_title),
@@ -436,6 +466,18 @@ fun SettingsScreen(navController: NavController) {
                     color = AppMuted, fontSize = 12.sp,
                 )
             }
+            run {
+                var askSource by remember { mutableStateOf(com.music.spotui.data.preferences.isAskDownloadSource(ctx)) }
+                OptionRow(
+                    label = stringResource(R.string.settings_download_ask_source_title),
+                    detail = stringResource(R.string.settings_download_ask_source_detail),
+                    checked = askSource,
+                    onChecked = {
+                        askSource = it
+                        com.music.spotui.data.preferences.setAskDownloadSource(ctx, it)
+                    },
+                )
+            }
             // A downloaded song's lyrics kept with it, shown without a connection.
             OptionRow(
                 label = stringResource(R.string.settings_download_lyrics_title),
@@ -443,26 +485,15 @@ fun SettingsScreen(navController: NavController) {
                 checked = com.music.spotui.data.preferences.LyricsOfflinePref.on,
                 onChecked = { com.music.spotui.data.preferences.LyricsOfflinePref.set(ctx, it) },
             )
-            // Songs as plain files in the phone's Download folder, visible in the file manager.
+            // Songs as plain files in a chosen folder (SAF / SD card) or the phone's Download folder.
+            com.music.spotui.ui.components.ClassicDownloadFolderSettings()
             val publicDownloads = com.music.spotui.data.preferences.isPublicDownloads(ctx)
-            val allFilesGranted = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R &&
-                android.os.Environment.isExternalStorageManager()
+            val allFilesGranted = com.music.spotui.data.offline.OfflineStore.canWritePublic(ctx)
             OptionRow(
                 label = stringResource(R.string.settings_download_public_title),
                 detail = stringResource(if (publicDownloads && !allFilesGranted) R.string.settings_download_public_needs_access else R.string.settings_download_public_detail),
                 checked = publicDownloads,
-                onChecked = {
-                    com.music.spotui.data.preferences.setPublicDownloads(ctx, it)
-                    com.music.spotui.data.offline.OfflineStore.refreshPublicMode(ctx)
-                    // All files access exists only on Android 11+: on older phones the
-                    // toggle simply stays without effect (the store falls back to private).
-                    if (it && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R && !allFilesGranted) {
-                        ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                            data = android.net.Uri.fromParts("package", ctx.packageName, null)
-                            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                        })
-                    }
-                },
+                onChecked = com.music.spotui.data.preferences.rememberPublicDownloadToggle(ctx),
             )
             // What the app keeps on the phone: the caches (emptied here) and the downloads.
             Section(R.string.settings_section_storage)
@@ -562,20 +593,45 @@ fun SettingsScreen(navController: NavController) {
             )
             com.music.spotui.ui.components.HeaderFontControls(AppText, AppMuted)
             LookRow()
+            com.music.spotui.ui.components.ClassicLiteGlassSetting()
             WallpaperLink(onOpen = { sub = SUB_WALLPAPER })
             ThemesLink(onOpen = { sub = SUB_THEMES })
             OrientationRow()
             LanguageRow()
             }
             if (tab == TAB_SOURCES) {
-            val anySource = com.music.spotui.extensions.Extensions.sources(app.myspoti.extensions.Action.AUDIO_SOURCE).isNotEmpty() ||
-                com.music.spotui.extensions.Extensions.sources(app.myspoti.extensions.Action.DOWNLOAD_SOURCE).isNotEmpty()
-            if (!anySource) Text(stringResource(R.string.settings_sources_none), color = AppMuted, fontSize = 13.sp,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp))
-            if (com.music.spotui.extensions.Extensions.sources(app.myspoti.extensions.Action.AUDIO_SOURCE).isNotEmpty())
-                SourcesBlock(app.myspoti.extensions.Action.AUDIO_SOURCE, navController)
+            ExtensionNetworkSettings()
+            // Audio switches are available even without installed third-party sources.
+            SourcesBlock(app.myspoti.extensions.Action.AUDIO_SOURCE, navController)
             if (com.music.spotui.extensions.Extensions.sources(app.myspoti.extensions.Action.DOWNLOAD_SOURCE).isNotEmpty())
                 SourcesBlock(app.myspoti.extensions.Action.DOWNLOAD_SOURCE, navController)
+            val overrideCount = com.music.spotui.extensions.TrackSourceOverrides.entries.size
+            if (overrideCount > 0) {
+                var askClearOverrides by remember { mutableStateOf(false) }
+                Column(
+                    Modifier.fillMaxWidth().clickable { askClearOverrides = true }.padding(horizontal = 20.dp, vertical = 10.dp),
+                ) {
+                    Text(stringResource(R.string.settings_track_overrides_title), color = AppText, fontSize = 16.sp)
+                    Text(stringResource(R.string.settings_track_overrides_count, overrideCount), color = AppMuted, fontSize = 12.sp)
+                }
+                if (askClearOverrides) androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { askClearOverrides = false },
+                    containerColor = tone(0xFF282828),
+                    title = { Text(stringResource(R.string.settings_track_overrides_clear_title), color = AppText) },
+                    text = { Text(stringResource(R.string.settings_track_overrides_clear_detail), color = AppMuted) },
+                    confirmButton = {
+                        androidx.compose.material3.TextButton(onClick = {
+                            askClearOverrides = false
+                            com.music.spotui.extensions.TrackSourceOverrides.clearAll(ctx)
+                        }) { Text(stringResource(R.string.settings_track_overrides_clear_confirm), color = com.music.spotui.ui.theme.AppAccent) }
+                    },
+                    dismissButton = {
+                        androidx.compose.material3.TextButton(onClick = { askClearOverrides = false }) {
+                            Text(stringResource(R.string.add_to_playlist_button_cancel), color = AppText)
+                        }
+                    },
+                )
+            }
             // Where searches, albums and artists come from: the metadata providers, in their order.
             Section(R.string.metadata_title)
             MetadataOrderList(SourceLook.Classic)
@@ -620,11 +676,30 @@ fun SettingsScreen(navController: NavController) {
                     Text(stringResource(R.string.playback_diagnostics_detail), color = AppMuted, fontSize = 12.sp)
                 }
             }
+            val exportScope = androidx.compose.runtime.rememberCoroutineScope()
+            Column(
+                Modifier.fillMaxWidth().clickable {
+                    exportScope.launch {
+                        val file = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            runCatching { app.myspoti.host.android.DiagnosticReport.export(ctx) }.getOrNull()
+                        }
+                        if (file != null) shareDiagnosticReport(ctx, file)
+                        else android.widget.Toast.makeText(ctx, ctx.getString(R.string.diagnostic_export_failed), android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }.padding(horizontal = 20.dp, vertical = 10.dp),
+            ) {
+                Text(stringResource(R.string.diagnostic_export_title), color = AppText, fontSize = 16.sp)
+                Text(stringResource(R.string.diagnostic_export_detail), color = AppMuted, fontSize = 12.sp)
+            }
             }
             if (tab == 6) {
             // The account provider: where the library is read from and extension plays are counted (one at a time),
             // with the counting itself right under it.
             AccountProviderRows()
+            Column(Modifier.fillMaxWidth().clickable { sub = "library-backup" }.padding(horizontal = 20.dp, vertical = 14.dp)) {
+                Text(stringResource(R.string.library_sync_title), color = AppText, fontSize = 16.sp)
+                Text(stringResource(R.string.library_sync_experimental), color = AppMuted, fontSize = 12.sp)
+            }
             if (com.music.spotui.data.preferences.AccountProviderPref.id != app.myspoti.api.account.AccountProviders.NONE)
                 OptionRow(
                     label = stringResource(R.string.settings_connect_mirror_title),
@@ -766,6 +841,7 @@ private fun AccentRow(look: com.music.spotui.data.preferences.Look) {
  * crossfade. The default is 0: off, as before.
  */
 private const val SUB_TRANSITIONS = "transitions"
+internal const val SUB_NORMALIZE_VOLUME = "normalizeVolume"
 private const val SUB_WALLPAPER = "wallpaper"
 private const val SUB_THEMES = "themes"
 private const val TAB_SOURCES = 1
@@ -781,20 +857,28 @@ private val TAB_ORDER = listOf(TAB_ACCOUNT, TAB_SOURCES, 0, TAB_LIBRARY, TAB_LYR
 @Composable
 private fun TransitionsLink(onOpen: () -> Unit) {
     val seconds = com.music.spotui.data.preferences.CrossfadePref.seconds
+    PlaybackSettingsLink(
+        title = stringResource(R.string.settings_transitions_title),
+        detail = stringResource(R.string.settings_transitions_detail),
+        value = when (com.music.spotui.data.preferences.TransitionPref.mode) {
+            TransitionMode.AUTOMIX -> stringResource(R.string.settings_automix_title)
+            TransitionMode.CROSSFADE -> stringResource(R.string.settings_transition_crossfade_value, seconds)
+            TransitionMode.OFF -> stringResource(R.string.settings_crossfade_off)
+        },
+        valueColor = com.music.spotui.ui.theme.AppAccent,
+        onOpen = onOpen,
+    )
+}
+
+@Composable
+private fun PlaybackSettingsLink(title: String, detail: String, value: String, valueColor: Color = AppMuted, onOpen: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(start = 20.dp, end = 12.dp, top = 10.dp, bottom = 10.dp)) {
         Column(Modifier.weight(1f)) {
-            Text(stringResource(R.string.settings_transitions_title), color = AppText, fontSize = 16.sp)
-            Text(stringResource(R.string.settings_transitions_detail), color = AppMuted, fontSize = 12.sp)
+            Text(title, color = AppText, fontSize = 16.sp)
+            Text(detail, color = AppMuted, fontSize = 12.sp)
         }
-        Text(
-            when (com.music.spotui.data.preferences.TransitionPref.mode) {
-                TransitionMode.AUTOMIX -> stringResource(R.string.settings_automix_title)
-                TransitionMode.CROSSFADE -> stringResource(R.string.settings_transition_crossfade_value, seconds)
-                TransitionMode.OFF -> stringResource(R.string.settings_crossfade_off)
-            },
-            color = com.music.spotui.ui.theme.AppAccent, fontSize = 14.sp, modifier = Modifier.padding(start = 12.dp),
-        )
+        Text(value, color = valueColor, fontSize = 14.sp, modifier = Modifier.padding(start = 12.dp))
         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = AppMuted)
     }
 }
@@ -945,7 +1029,7 @@ private fun AutoMixDurationBoundsRow() {
         Text(stringResource(R.string.settings_automix_duration_detail), color = AppMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
         Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 8.dp)) {
             androidx.compose.material3.OutlinedTextField(minText, { minText = it.filter(Char::isDigit).take(2) }, label = { Text(stringResource(R.string.settings_automix_duration_min)) },
-                singleLine = true, isError = minValue == null || (maxValue != null && maxValue > 0 && minValue != null && minValue > maxValue),
+                singleLine = true, isError = minValue == null || (maxValue != null && maxValue > 0 && minValue > maxValue),
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number), modifier = Modifier.weight(1f))
             androidx.compose.material3.OutlinedTextField(maxText, { maxText = it.filter(Char::isDigit).take(2) }, label = { Text(stringResource(R.string.settings_automix_duration_max)) },
                 singleLine = true, isError = maxValue == null || (minValue != null && maxValue != 0 && minValue > maxValue),
@@ -1063,11 +1147,9 @@ private fun AccountProviderRows() {
         Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 10.dp)) {
             for (id in app.myspoti.api.account.AccountProviders.OFFERED) {
                 val selected = pref.id == id
-                Text(
-                    com.music.spotui.ui.components.accountProviderLabel(id),
-                    color = if (selected) Color.Black else AppText, fontSize = 14.sp,
-                    modifier = Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(50))
-                        .background(if (selected) com.music.spotui.ui.theme.AppAccent else tone(0xFF2A2A2A))
+                val fill = if (selected) com.music.spotui.ui.theme.AppAccent else tone(0xFF2A2A2A)
+                androidx.compose.foundation.layout.Box(
+                    Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(50)).background(fill)
                         .clickable {
                             pref.set(ctx, id)
                             if (id == app.myspoti.api.account.AccountProviders.SPOTIFY &&
@@ -1076,8 +1158,11 @@ private fun AccountProviderRows() {
                                 com.music.spotui.di.SessionActions.openSpotifyLogin(ctx)
                             }
                         }
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                )
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    if (id == app.myspoti.api.account.AccountProviders.SPOTIFY) com.music.spotui.ui.components.SpotifyLogo(fill, compact = true)
+                    else Text(com.music.spotui.ui.components.accountProviderLabel(id), color = if (selected) Color.Black else AppText, fontSize = 14.sp)
+                }
             }
         }
     }
@@ -1145,13 +1230,17 @@ private fun LanguageRow() {
         containerColor = tone(0xFF282828),
     ) {
         androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxWidth().padding(bottom = 16.dp)) {
-            item {
+            item(key = "lang_header", contentType = "header") {
                 Text(stringResource(R.string.settings_item_app_language_title), color = AppText, fontSize = 18.sp,
                     fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
                 Text(stringResource(R.string.language_partial_note), color = AppMuted, fontSize = 12.sp,
                     modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp))
             }
-            items(com.music.spotui.data.AppLanguage.AVAILABLE.size) { i ->
+            items(
+                count = com.music.spotui.data.AppLanguage.AVAILABLE.size,
+                key = { i -> com.music.spotui.data.AppLanguage.AVAILABLE[i] },
+                contentType = { "language_row" },
+            ) { i ->
                 val tag = com.music.spotui.data.AppLanguage.AVAILABLE[i]
                 val selected = tag == current
                 Row(
@@ -1201,13 +1290,17 @@ private fun LyricsTranslationRow() {
         containerColor = tone(0xFF282828),
     ) {
         androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxWidth().padding(bottom = 16.dp)) {
-            item {
+            item(key = "trans_header", contentType = "header") {
                 Text(stringResource(R.string.lyrics_translation_title), color = AppText, fontSize = 18.sp,
                     fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
                 Text(stringResource(R.string.lyrics_translation_detail), color = AppMuted, fontSize = 12.sp,
                     modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp))
             }
-            items(com.music.spotui.data.AppLanguage.AVAILABLE.size) { i ->
+            items(
+                count = com.music.spotui.data.AppLanguage.AVAILABLE.size,
+                key = { i -> com.music.spotui.data.AppLanguage.AVAILABLE[i] },
+                contentType = { "language_row" },
+            ) { i ->
                 val tag = com.music.spotui.data.AppLanguage.AVAILABLE[i]
                 val selected = tag == current
                 Row(
@@ -1286,6 +1379,7 @@ internal fun StorageRows() {
             color = AppMuted, fontSize = 12.sp,
         )
     }
+    com.music.spotui.ui.components.MediaLibraryUsageRow()
 }
 
 /** "Remove all downloads", with the space they take; asks first, like the official app. */
@@ -1397,4 +1491,26 @@ internal fun shareDiagnosticReport(context: android.content.Context, file: java.
         send.putExtra(android.content.Intent.EXTRA_TEXT, "Revera diagnostic report: ${file.absolutePath}")
     }
     context.startActivity(android.content.Intent.createChooser(send, null).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+}
+
+@Composable
+internal fun ExtensionNetworkSettings() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val pref = com.music.spotui.data.preferences.ExtensionNetworkPref
+    val mode by pref.mode.collectAsState()
+    val blocked = app.myspoti.extensions.SafeNet.LocalAccessMode.BLOCK
+    val vpn = app.myspoti.extensions.SafeNet.LocalAccessMode.VPN_ONLY
+    val always = app.myspoti.extensions.SafeNet.LocalAccessMode.ALWAYS
+    OptionRow(
+        label = stringResource(R.string.ext_local_access_title),
+        detail = stringResource(R.string.ext_local_access_detail),
+        checked = mode != blocked,
+        onChecked = { pref.set(ctx, if (it) vpn else blocked) },
+    )
+    OptionRow(
+        label = stringResource(R.string.ext_local_access_vpn_title),
+        detail = stringResource(R.string.ext_local_access_vpn_detail),
+        checked = mode != always, enabled = mode != blocked,
+        onChecked = { pref.set(ctx, if (it) vpn else always) },
+    )
 }

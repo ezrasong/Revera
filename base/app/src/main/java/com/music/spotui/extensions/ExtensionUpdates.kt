@@ -13,6 +13,7 @@ import app.myspoti.extensions.Discovery
 import app.myspoti.extensions.GitHubRepo
 import app.myspoti.extensions.Manifest
 import app.myspoti.extensions.Origin
+import app.myspoti.extensions.SafeNet
 import app.myspoti.extensions.Snapshot
 import app.myspoti.extensions.UpdateGate
 import kotlinx.coroutines.delay
@@ -21,9 +22,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URI
+import java.util.concurrent.TimeUnit
 
 /**
  * Extensions installed from GitHub: the download (the release's package, else the archive of
@@ -58,41 +62,72 @@ object ExtensionUpdates {
     /** One answer: [status], the [body] (at most the limit asked), the redirect [location] when not followed, the [finalUrl]. */
     internal class Answer(val status: Int, val body: ByteArray?, val location: String?, val finalUrl: String)
 
-    /** https only, no cookies. [follow]: follow redirects (else [Answer.location] is the target). */
+    private const val MAX_REDIRECTS = 5
+
+    private val httpClient by lazy {
+        SafeNet.client.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /** https only, no cookies, routed through [SafeNet.client] with manual redirect validation and cross-origin Authorization stripping. */
     internal fun get(url: String, max: Int, follow: Boolean = true, accept: String? = null, method: String = "GET", body: String? = null, token: String? = null): Answer {
-        val uri = runCatching { URI(url) }.getOrNull()
-        if (uri?.scheme != "https" || uri.host.isNullOrBlank()) throw ExtensionException("an https address is needed")
+        val initial = url.toHttpUrlOrNull()
+        if (initial == null || initial.scheme != "https" || initial.host.isBlank()) throw ExtensionException("an https address is needed")
+        SafeNet.checkUrlHost(initial.host)
         if (com.music.spotui.data.DataSaver.active) throw ExtensionException("the data saver is on")
-        val c = uri.toURL().openConnection() as HttpURLConnection
-        c.connectTimeout = 15_000; c.readTimeout = 20_000; c.useCaches = false
-        c.instanceFollowRedirects = follow
-        c.requestMethod = method
-        c.setRequestProperty("User-Agent", "Revera-Extensions/1")
-        c.setRequestProperty("Cache-Control", "no-cache"); c.setRequestProperty("Pragma", "no-cache")
-        accept?.let { c.setRequestProperty("Accept", it) }
-        token?.let { c.setRequestProperty("Authorization", "Bearer $it") }
-        try {
-            if (body != null) {
-                c.doOutput = true
-                c.setRequestProperty("Content-Type", if (body.startsWith("{")) "application/json" else "application/x-www-form-urlencoded")
-                c.outputStream.use { it.write(body.toByteArray()) }
+        var currentUrl: okhttp3.HttpUrl = initial
+        var currentMethod = method
+        var currentBody = body
+        var redirects = 0
+        while (true) {
+            val sameOrigin = currentUrl.scheme == initial.scheme && currentUrl.host == initial.host && currentUrl.port == initial.port
+            val rb = Request.Builder()
+                .url(currentUrl)
+                .header("User-Agent", "Revera-Extensions/1")
+                .header("Cache-Control", "no-cache")
+                .header("Pragma", "no-cache")
+            accept?.let { rb.header("Accept", it) }
+            if (token != null && sameOrigin) rb.header("Authorization", "Bearer $token")
+            val reqBody = when {
+                currentBody != null -> currentBody.toByteArray().toRequestBody(
+                    (if (currentBody.startsWith("{")) "application/json" else "application/x-www-form-urlencoded").toMediaType()
+                )
+                currentMethod == "POST" || currentMethod == "PUT" || currentMethod == "PATCH" -> ByteArray(0).toRequestBody(null)
+                else -> null
             }
-            val status = c.responseCode
-            val stream = if (status in 200..299) c.inputStream else null
-            val bytes = stream?.use { s ->
-                val out = java.io.ByteArrayOutputStream()
-                val buf = ByteArray(16 * 1024)
-                while (true) {
-                    val n = s.read(buf)
-                    if (n < 0) break
-                    out.write(buf, 0, n)
-                    if (out.size() > max) throw ExtensionException("larger than ${max / 1024} KB")
+            rb.method(currentMethod, reqBody)
+            httpClient.newCall(rb.build()).execute().use { r ->
+                val status = r.code
+                val location = r.header("Location")
+                if (follow && location != null && status in setOf(301, 302, 303, 307, 308)) {
+                    if (++redirects > MAX_REDIRECTS) throw ExtensionException("too many redirects")
+                    val next = currentUrl.resolve(location) ?: throw ExtensionException("invalid redirect address")
+                    if (next.scheme != "https" || next.host.isBlank()) throw ExtensionException("an https address is needed")
+                    SafeNet.checkUrlHost(next.host)
+                    if (status == 303 || ((status == 301 || status == 302) && currentMethod == "POST")) {
+                        currentMethod = "GET"
+                        currentBody = null
+                    }
+                    currentUrl = next
+                    return@use
                 }
-                out.toByteArray()
+                val bytes = if (status in 200..299) {
+                    r.body.byteStream().use { s ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val n = s.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            if (out.size() > max) throw ExtensionException("larger than ${max / 1024} KB")
+                        }
+                        out.toByteArray()
+                    }
+                } else null
+                return Answer(status, bytes, location, currentUrl.toString())
             }
-            return Answer(status, bytes, c.getHeaderField("Location"), c.url.toString())
-        } finally {
-            c.disconnect()
         }
     }
 
@@ -167,7 +202,7 @@ object ExtensionUpdates {
     /** Every extension from GitHub not checked for a day ([force]: all of them). */
     suspend fun checkAll(force: Boolean) {
         val now = System.currentTimeMillis()
-        Extensions.registry.value.extensions.filter { it.origin != null && (force || now - it.lastCheck > DAY_MS) }.forEach { check(it.id, manual = force) }
+        Extensions.registry.value.extensions.filter { (it.origin != null || BuiltinExtensions.contains(it.id)) && (force || now - it.lastCheck > DAY_MS) }.forEach { check(it.id, manual = force) }
     }
 
     /**
@@ -178,6 +213,16 @@ object ExtensionUpdates {
      */
     suspend fun check(id: String, manual: Boolean): Result = withContext(Dispatchers.IO) {
         val e = Extensions.registry.value.find(id) ?: return@withContext Result.FAILED
+        if (BuiltinExtensions.contains(id)) {
+            checking.value = checking.value + id
+            try {
+                val result = try { BuiltinExtensions.check(id, manual) }
+                catch (c: kotlinx.coroutines.CancellationException) { throw c }
+                catch (ex: Exception) { Extensions.log(id, "built-in update failed: ${ex.message}"); Result.FAILED }
+                if (result != Result.FAILED) Extensions.update { r -> r.find(id)?.let { r.put(it.copy(lastCheck = System.currentTimeMillis())) } ?: r }
+                return@withContext result
+            } finally { checking.value = checking.value - id }
+        }
         val origin = e.origin ?: return@withContext Result.NOT_FROM_GITHUB
         val repo = origin.gitHub() ?: return@withContext Result.NOT_FROM_GITHUB
         checking.value = checking.value + id
@@ -354,6 +399,8 @@ object ExtensionUpdates {
         val folder = File(Extensions.dir, id)
         val bytes = runCatching { File(folder, "previous.zip").readBytes() }.getOrElse { throw ExtensionException("the previous version is missing") }
         val p = ExtensionPackage.read(bytes)
+        if (p.manifest.id != id) throw ExtensionException("the previous package belongs to another extension")
+        BuiltinExtensions.verify(p)
         if (p.sha256 != prev.sha256) throw ExtensionException("the previous version changed on the phone")
         blocked(id, p.sha256)?.let { throw ExtensionException("blocked by Revera: ${it.reason.ifBlank { "no reason given" }}") }
         val refused = Extensions.manifest(id)?.let { Grants.refused(e, it) }.orEmpty()

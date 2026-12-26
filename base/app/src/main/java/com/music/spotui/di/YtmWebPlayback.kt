@@ -7,6 +7,7 @@ import android.widget.Toast
 import app.myspoti.host.android.AppLog
 import app.myspoti.host.android.MyspotiRuntime
 import app.myspoti.web.PageState
+import app.myspoti.ytmusic.YtmPlaybackException
 import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.di.SongPlayer.QueueItem
 import kotlinx.coroutines.*
@@ -66,8 +67,12 @@ object YtmWebPlayback {
     private val picked get() = list.getOrNull(index)
     val position: Long get() = lastState?.positionAt(System.currentTimeMillis()) ?: 0L
 
-    fun start(key: String, songs: List<SongsModel>? = null, contextUri: String = "", contextName: String = "", positionMs: Long = 0L, shuffle: Boolean = false, queueIndex: Int? = null, source: Boolean = false, paused: Boolean = false) {
-        if (!YtmRuntime.chosen && !(source && com.music.spotui.data.preferences.YtmAudioSourcePref.on)) return
+    fun start(key: String, songs: List<SongsModel>? = null, contextUri: String = "", contextName: String = "", positionMs: Long = 0L, shuffle: Boolean = false, queueIndex: Int? = null, source: Boolean = false, paused: Boolean = false, askExtensions: Boolean = true) {
+        if (!com.music.spotui.data.preferences.YtmAudioSourcePref.on) return
+        if (!source && !paused && askExtensions) {
+            SongPlayer.playSong(key, songs = songs, contextUri = contextUri, positionMs = positionMs)
+            return
+        }
         if (!source && !paused && !MixedPlaylistQueue.dispatching && songs != null && MixedPlaylistQueue.hasDownloads(songs)) {
             val target = key.removePrefix("catalog:").substringBefore('|')
             val picked = songs.firstOrNull { it.url.removePrefix("catalog:").substringBefore('|') == target }
@@ -138,7 +143,7 @@ object YtmWebPlayback {
                     if (!page.ready.value) {
                         YtmRuntime.account.open()
                         withTimeoutOrNull(30_000) { page.ready.first { it } }
-                            ?: error("YouTube Music page did not become ready")
+                            ?: throw YtmPlaybackException("START_TIMEOUT")
                     }
                     if (mine != generation) return@read
                     page.setAudible(intended)
@@ -152,8 +157,7 @@ object YtmWebPlayback {
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                AppLog.d("ytmusic playback failed: ${e.javaClass.simpleName}")
-                playbackFailed(mine, positionMs)
+                playbackFailed(e, mine)
             }
         }
     }
@@ -217,7 +221,7 @@ object YtmWebPlayback {
                     recovery = scope.launch {
                         try {
                             withTimeoutOrNull(30_000) { page.ready.first { it } }
-                                ?: error("YouTube Music page did not recover")
+                                ?: throw YtmPlaybackException("START_TIMEOUT")
                             if (!active || mine != generation) return@launch
                             page.setAudible(intended)
                             page.play(id(song)) { at }
@@ -229,8 +233,7 @@ object YtmWebPlayback {
                             page.state.value?.let(::onState)
                         } catch (e: CancellationException) { throw e }
                         catch (e: Exception) {
-                            AppLog.d("ytmusic recovery failed: ${e.javaClass.simpleName}")
-                            playbackFailed(mine, at)
+                            if (active) playbackFailed(e, mine)
                         }
                     }
                 }
@@ -238,25 +241,14 @@ object YtmWebPlayback {
         }
     }
 
-    private suspend fun playbackFailed(request: Long, positionMs: Long) {
-        if (!active || request != generation) return
-        val keepPaused = !intended
-        intended = false
-        readyForState = false
-        pendingPaused = null
-        lastState = lastState?.copy(paused = true, buffering = false)
-        publish(lastState, loading = false)
-        Toast.makeText(Graph.app, app.myspoti.engine.R.string.ytm_playback_failed, Toast.LENGTH_LONG).show()
-        try { withTimeoutOrNull(3_000) { page.pause() } }
-        catch (e: CancellationException) { throw e }
-        catch (_: app.myspoti.web.PageException) { /* The page may already be gone. */ }
-        if (request == generation && sourceMode) {
-            picked?.let { SongPlayer.webSourceFailed(it, list, context, positionMs, keepPaused) }
-        }
-    }
-
     private fun onState(state: PageState) {
         val song = picked ?: return
+        val error = state.error
+        if (state.trackId == id(song) && error != null) {
+            job?.cancel(); recovery?.cancel(); control?.cancel()
+            playbackFailed(YtmPlaybackException(error), generation)
+            return
+        }
         if (state.ad) {
             bufferingTimeout?.cancel()
             publish(state.copy(positionMs = position, durationMs = song.durationMs.toLong()), loading = false)
@@ -269,7 +261,7 @@ object YtmWebPlayback {
             val mine = generation
             bufferingTimeout = scope.launch {
                 delay(45_000)
-                if (intended) playbackFailed(mine, position)
+                if (intended) playbackFailed(YtmPlaybackException("START_TIMEOUT"), mine)
             }
         }
         if (state.ended) {
@@ -296,6 +288,38 @@ object YtmWebPlayback {
         intended = ytmPlayIntent(intended, state.paused, state.positionMs, state.durationMs)
         publish(state, loading = state.buffering)
         prefetchRadio()
+    }
+
+    private fun playbackFailed(error: Exception, mine: Long) {
+        if (mine != generation) return
+        val keepPaused = !intended
+        intended = false
+        readyForState = false
+        pendingPaused = null
+        AppLog.d("ytmusic playback failed: ${error.javaClass.simpleName}: ${error.message}")
+        lastState = lastState?.copy(paused = true, buffering = false)
+        publish(lastState, loading = false)
+        val code = (error as? YtmPlaybackException)?.code
+        val message = when (code) {
+            "SABR_STREAM_REJECTED" -> app.myspoti.engine.R.string.ytm_stream_rejected
+            "START_TIMEOUT" -> app.myspoti.engine.R.string.ytm_start_timeout
+            null -> app.myspoti.engine.R.string.ytm_playback_failed
+            else -> app.myspoti.engine.R.string.ytm_stream_failed
+        }
+        val text = if (code != null && message == app.myspoti.engine.R.string.ytm_stream_failed)
+            Graph.app.getString(message, code) else Graph.app.getString(message)
+        Toast.makeText(Graph.app, text, Toast.LENGTH_LONG).show()
+        // A failed start must not become audible later while the UI is stopped.
+        cleanup = scope.launch {
+            if (mine != generation) return@launch
+            runCatching { page.setAudible(false) }
+            if (mine == generation) runCatching { page.pause() }
+        }
+        if (sourceMode) {
+            val original = picked
+            if (original != null && mine == generation)
+                SongPlayer.webSourceFailed(original, list, context, position, keepPaused)
+        }
     }
 
     private fun finishQueue() {
@@ -404,7 +428,7 @@ object YtmWebPlayback {
             radioEnabled() && !com.music.spotui.data.DataSaver.active) {
             continueWithRadio(); return
         }
-        if (!readyForState && job?.isActive != true) picked?.let { start(uri(it), list, context, name, position, queueIndex = index, source = sourceMode) }
+        if (!readyForState && job?.isActive != true) picked?.let { start(uri(it), list, context, name, position, queueIndex = index, source = sourceMode, askExtensions = false) }
         else setPaused(false)
     }
     private fun setPaused(paused: Boolean) {

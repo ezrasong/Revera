@@ -10,7 +10,6 @@ import app.myspoti.power.EnergySettings
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -109,7 +108,15 @@ object MusicVideoController {
             ?.forEach { it.deleteRecursively() }
         File(app.filesDir, CACHE_DIR)
     }
-    private fun cacheFile(trackId: String) = File(cacheDir, "$trackId.json").also { it.parentFile?.mkdirs() }
+
+    private fun cacheFile(trackId: String): File {
+        val dir = cacheDir.apply { mkdirs() }
+        val file = File(dir, "${safeTrackKey(trackId)}.json")
+        val canonicalDir = dir.canonicalPath
+        val canonicalFile = file.canonicalPath
+        require(canonicalFile.startsWith(canonicalDir + File.separator)) { "Invalid music video cache path" }
+        return file
+    }
 
     // The answers of the last songs only (a time map or "none", a few KB each): coming back to a
     // song shows its answer at once, with no disk and no job. No audio, no features, no decoder.
@@ -169,7 +176,9 @@ object MusicVideoController {
             }
             require(segments.isNotEmpty())
             require(segments.all { it.songStartMs >= 0 && it.songEndMs > it.songStartMs })
-            require(segments.zipWithNext().all { (a, b) -> a.songEndMs <= b.songStartMs })
+            for (i in 0 until segments.size - 1) {
+                require(segments[i].songEndMs <= segments[i + 1].songStartMs)
+            }
             State.Ready(trackId, o.getString("video"), AudioAlign.TimeMap(segments, score), mapComplete = o.optBoolean("complete"))
                 .also { remember(trackId, it) }
         }.getOrElse {
@@ -215,16 +224,7 @@ object MusicVideoController {
         app.cacheDir.listFiles { f ->
             f.isFile && (f.name.startsWith("mv_ref_") || f.name.startsWith("mv_cand_") || f.name.startsWith("mv_full_")) && now - f.lastModified() > TMP_MAX_AGE_MS
         }?.forEach { it.delete() }
-        synchronized(cacheLock) {
-            val kept = (cacheDir.listFiles() ?: return).filter { f ->
-                val expired = !f.isFile || now - f.lastModified() > KEEP_MS || (f.name.endsWith(".json") && runCatching {
-                    JSONObject(f.readText()).let { it.optBoolean("none") && now - it.optLong("at") >= NONE_TTL_MS }
-                }.getOrDefault(false))
-                if (expired && f.isFile) f.delete()
-                !expired
-            }
-            kept.sortedByDescending { it.lastModified() }.drop(KEEP_FILES).forEach { it.delete() }
-        }
+        synchronized(cacheLock) { pruneAnswerCache(cacheDir, now, KEEP_MS, KEEP_FILES, NONE_TTL_MS) }
     }
 
     init {
@@ -246,6 +246,7 @@ object MusicVideoController {
         if (trackId == settledId && SystemClock.elapsedRealtime() < settledUntil) return
         // Already answered (or failed a moment ago): nothing to look up, nothing to read.
         if (recentAnswer(trackId) != null || SystemClock.elapsedRealtime() < (failedUntil[trackId] ?: 0L)) return
+        if (prepareJob?.isActive == true || prefetching.isNotEmpty()) return
         if (!prefetching.add(trackId)) return
         val request = -prefetchSequence.incrementAndGet()
         val published = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -303,12 +304,15 @@ object MusicVideoController {
         if (currentTrackId != trackId) { errorRetryUsedFor = null; nextPrepareAt = 0L }
         val request = generation.incrementAndGet()
         currentTrackId = trackId
+        // Let the current track take the shared resolver before unrelated queued lookups.
+        prefetchJobs.entries.filter { it.key != trackId }.forEach { it.value.cancel() }
         prepareJob?.cancel()
         refineJob?.cancel()
         discardRetained()
         wantVideo = wantVideo || on.value
         if (on.value) { on.value = false; fullscreen.value = false; syncJob?.cancel() }
         warmedFor = null
+        clearFirstFrameListener()
         player?.let { it.stop(); it.clearMediaItems() }
         // Back on a song already answered: its stored answer is used at once, nothing is looked up again.
         recentAnswer(trackId)?.let { hit ->
@@ -374,7 +378,8 @@ object MusicVideoController {
     private suspend fun resolve(trackId: String, title: String, artist: String, durationMs: Long, request: Long): State? = resolveLock.withLock {
         val t0 = SystemClock.elapsedRealtime()
         val token = java.util.UUID.randomUUID().toString()
-        val refFile = File(app.cacheDir, "mv_ref_${trackId}_$token")
+        val safeId = safeTrackKey(trackId)
+        val refFile = File(app.cacheDir, "mv_ref_${safeId}_$token")
         val candidateFiles = mutableListOf<File>()
         try {
             coroutineScope {
@@ -403,7 +408,7 @@ object MusicVideoController {
                     accepts = { it == "MUSIC_VIDEO_TYPE_OMV" || (relaxed && it == "MUSIC_VIDEO_TYPE_UGC") },
                     classify = { c -> withContext(Dispatchers.IO) { runInterruptible { YouTubeSource.musicVideoType(c.url) } } },
                     verify = { c ->
-                        val candFile = File(app.cacheDir, "mv_cand_${trackId}_${candidateFiles.size}_$token")
+                        val candFile = File(app.cacheDir, "mv_cand_${safeId}_${candidateFiles.size}_$token")
                         candidateFiles.add(candFile)
                         try {
                             val info = withContext(Dispatchers.IO) { runInterruptible { YouTubeSource.info(c.url) } }
@@ -497,7 +502,7 @@ object MusicVideoController {
                         }
                     }
                 }
-                val target = files ?: return@launch
+                val target = files
                 val full = refineLock.withLock { coroutineScope {
                     val reference = async(Dispatchers.Default) {
                         runInterruptible { AudioAlign.features(AudioAlign.decode(target.reference)) }
@@ -565,17 +570,38 @@ object MusicVideoController {
     // and buffered as soon as the Now Playing screen shows (paused, at the mapped time),
     // so "Passer à la vidéo" only attaches the surface and plays.
 
+    private const val MAX_SOURCES = 16
+    private const val SOURCE_TTL_MS = 4 * 3_600_000L
     private data class VideoSource(val url: String, val source: androidx.media3.exoplayer.source.MediaSource, val durationMs: Long, val at: Long, val maxHeight: Int, val audio: androidx.media3.exoplayer.source.MediaSource? = null)
     private val sources = java.util.concurrent.ConcurrentHashMap<String, VideoSource>()
     private val resolving = java.util.Collections.synchronizedSet(HashSet<String>())
+    private var firstFrameListener: Player.Listener? = null
     @Volatile private var warmedFor: String? = null
     @Volatile var videoDurationMs = 0L
         private set
 
     private fun freshSource(url: String): VideoSource? =
         sources[url]?.takeIf {
-            SystemClock.elapsedRealtime() - it.at < 4 * 3_600_000L && it.maxHeight == EnergySettings.state.value.policy.videoMaxHeight
+            SystemClock.elapsedRealtime() - it.at < SOURCE_TTL_MS && it.maxHeight == EnergySettings.state.value.policy.videoMaxHeight
         }
+
+    private fun cacheSource(url: String, vs: VideoSource) =
+        sources.putBounded(url, vs, SystemClock.elapsedRealtime(), SOURCE_TTL_MS, MAX_SOURCES) { it.at }
+
+    private fun clearFirstFrameListener() {
+        val listener = firstFrameListener ?: return
+        firstFrameListener = null
+        player?.removeListener(listener)
+    }
+
+    private fun releasePlayer() {
+        clearFirstFrameListener()
+        val p = playerState.value ?: return
+        playerState.value = null
+        warmedFor = null
+        p.clearVideoSurface()
+        p.release()
+    }
 
     /** Resolve the playable stream of [url] in the background (no-op when cached). */
     // Callbacks waiting for a stream being resolved: a second request for the same
@@ -594,7 +620,7 @@ object MusicVideoController {
             resolving.remove(url)
             val cbs = waiting.remove(url).orEmpty()
             if (vs != null) {
-                sources[url] = vs
+                cacheSource(url, vs)
                 Log.i(TAG, "stream ready in ${SystemClock.elapsedRealtime() - t0} ms")
                 cbs.forEach { it() }
             }
@@ -722,12 +748,16 @@ object MusicVideoController {
         videoDurationMs = vs.durationMs
         p.seekTo(s.map.toVideo((SongPlayer.getCurrentPosition() - outputLagMs()).coerceAtLeast(0)))
         p.playWhenReady = SongPlayer.isPlaying() && !SongPlayer.isBuffering
-        p.addListener(object : Player.Listener {
+        clearFirstFrameListener()
+        val listener = object : Player.Listener {
             override fun onRenderedFirstFrame() {
                 Log.i(TAG, "first frame ${SystemClock.elapsedRealtime() - t0} ms after the switch")
+                if (firstFrameListener === this) firstFrameListener = null
                 p.removeListener(this)
             }
-        })
+        }
+        firstFrameListener = listener
+        p.addListener(listener)
         sync(p, s.map)
         ensureRefinement(s)
     }
@@ -772,7 +802,10 @@ object MusicVideoController {
         // 1080p on Wi-Fi, 720p on mobile data, the saver cap below both. At a height, VP9 when the
         // phone decodes it in hardware (sharper than H.264 at the same size), else H.264.
         val preferredHeight = minOf(if (com.music.spotui.data.DataSaver.metered) 720 else 1080, maxHeight)
-        val fits = streams.filter { it.height <= preferredHeight }.ifEmpty { streams.filter { it.height == streams.minOf { s -> s.height } } }
+        val fits = streams.filter { it.height <= preferredHeight }.ifEmpty {
+            val lowestFit = streams.minOf { s -> s.height }
+            streams.filter { it.height == lowestFit }
+        }
         val vp9 = hardwareDecodes("video/x-vnd.on2.vp9")
         fun rank(st: org.schabi.newpipe.extractor.stream.VideoStream): Int {
             val c = st.codec.orEmpty()
@@ -882,7 +915,7 @@ object MusicVideoController {
                 // The song's own speed (the local player's setting; Spotify's songs play at 1×): the clip keeps up with it.
                 val rate = if (com.music.spotui.di.LocalPlayer.active.value) com.music.spotui.di.LocalPlayer.rate() else 1f
                 if (!shown) {
-                    if (p.playbackParameters.speed != rate) p.playbackParameters = PlaybackParameters(rate)
+                    p.applyClipSpeed(rate)
                     delay(500)
                     continue
                 }
@@ -895,14 +928,14 @@ object MusicVideoController {
                         // reported): seen only, a drift under 2.5 s is caught up by speed instead.
                         (if (hushed) abs(drift) > 600 else abs(drift) > 2_500) -> {
                             AppLog.d("clip: ${drift} ms off at ${SongPlayer.getCurrentPosition()} ms of the song, put back")
-                            p.seekTo(target); p.playbackParameters = PlaybackParameters(rate)
+                            p.seekTo(target); p.applyClipSpeed(rate)
                         }
                         // Heard, the clip is corrected gently (a 10 % change is heard); seen only, firmly.
-                        hushed && abs(drift) > 120 -> p.playbackParameters = PlaybackParameters(rate * (1f - drift / 4000f).coerceIn(0.97f, 1.03f))
-                        hushed -> if (p.playbackParameters.speed != rate && abs(drift) < 40) p.playbackParameters = PlaybackParameters(rate)
-                        playing && abs(drift) > 600 -> p.playbackParameters = PlaybackParameters(rate * (1f - drift / 2000f).coerceIn(0.6f, 1.5f))
-                        playing && abs(drift) > 40 -> p.playbackParameters = PlaybackParameters(rate * (1f - drift / 2000f).coerceIn(0.9f, 1.1f))
-                        p.playbackParameters.speed != rate -> p.playbackParameters = PlaybackParameters(rate)
+                        hushed && abs(drift) > 120 -> p.applyClipSpeed(rate * (1f - drift / 4000f).coerceIn(0.97f, 1.03f))
+                        hushed -> if (abs(drift) < 40) p.applyClipSpeed(rate)
+                        playing && abs(drift) > 600 -> p.applyClipSpeed(rate * (1f - drift / 2000f).coerceIn(0.6f, 1.5f))
+                        playing && abs(drift) > 40 -> p.applyClipSpeed(rate * (1f - drift / 2000f).coerceIn(0.9f, 1.1f))
+                        else -> p.applyClipSpeed(rate)
                     }
                 }
                 delay(150)
@@ -912,6 +945,7 @@ object MusicVideoController {
 
     private fun stop() {
         syncJob?.cancel()
+        clearFirstFrameListener()
         hush(false)
         player?.let { it.playWhenReady = false }
         refineJob?.cancel()
@@ -995,14 +1029,14 @@ object MusicVideoController {
         settledId = ""
         synchronized(cacheLock) { recent.clear() }
         failedUntil.clear()
+        sources.clear()
         stop()
-        player?.stop()
+        releasePlayer()
         currentTrackId = ""
-        warmedFor = null
         state.value = State.Idle
     }
 
-    /** App in the background: the video pauses (nothing to show), video mode stays. */
+    /** App in the background: release the video player and decoder; video mode stays. */
     fun onBackground() {
         appVisible = false
         hush(false)
@@ -1013,8 +1047,7 @@ object MusicVideoController {
         surfaceIdleJob = null
         syncJob?.cancel()
         discardRetained()
-        player?.let { it.playWhenReady = false; it.stop() }
-        warmedFor = null
+        releasePlayer()
         if (state.value is State.Searching) { state.value = State.Idle; nextPrepareAt = 0L }
     }
 

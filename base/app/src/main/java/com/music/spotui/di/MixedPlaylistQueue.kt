@@ -166,11 +166,19 @@ object MixedPlaylistQueue {
     @Volatile private var deviceFiles: Map<String, LocalTrack> = emptyMap()
     @Volatile internal var dispatching: Boolean = false
     @Volatile private var spotifyRunUris: Set<String> = emptySet()
+    @Volatile private var mappedSpotifyId: String? = null
     @Volatile private var sawPlayingCurrentSpotify: Boolean = false
     @Volatile private var lastAdvancedKey: String = ""
 
-    private fun saved(song: SongsModel): Boolean = com.music.spotui.data.offline.OfflineStore.isDownloaded(
-        com.music.spotui.data.offline.OfflineSongKey.of(song))
+    private fun saved(song: SongsModel): Boolean =
+        com.music.spotui.data.offline.OfflineStore.isDownloaded(com.music.spotui.data.offline.OfflineSongKey.of(song)) ||
+            com.music.spotui.data.local.MediaLibrary.match(song) != null
+
+    private fun savedTrack(song: SongsModel): LocalTrack? {
+        val store = com.music.spotui.data.offline.OfflineStore
+        return store.tracks[com.music.spotui.data.offline.OfflineSongKey.of(song)]?.let(store::toLocalTrack)
+            ?: com.music.spotui.data.local.MediaLibrary.match(song)
+    }
 
     fun hasDownloads(tracks: List<SongsModel>): Boolean = tracks.any(::saved)
 
@@ -216,13 +224,12 @@ object MixedPlaylistQueue {
                 if (ordered.all { it.isDeviceFile || saved(it) }) {
                     // A wholly local list stays in the existing player: gapless playback, crossfade,
                     // shuffle and repeat work over its full queue, with no web handoffs.
-                    val store = com.music.spotui.data.offline.OfflineStore
                     val local = ordered.mapNotNull { song ->
-                        if (song.isDeviceFile) files[song.url]
-                        else store.tracks[com.music.spotui.data.offline.OfflineSongKey.of(song)]?.takeIf { saved(song) }?.let(store::toLocalTrack)
+                        if (song.isDeviceFile) files[song.url] else savedTrack(song)
                     }
+                    val pickedTrack = if (picked.isDeviceFile) files[picked.url] else savedTrack(picked)
                     plan = null
-                    val at = local.indexOfFirst { it.id == (if (picked.isDeviceFile) files[picked.url]?.id else store.localIdOf(com.music.spotui.data.offline.OfflineSongKey.of(picked))) }.coerceAtLeast(0)
+                    val at = local.indexOf(pickedTrack).coerceAtLeast(0)
                     LocalPlayer.play(local, at, shuffle = shuffle, context = contextName, contextUri = contextUri, startMs = startMs)
                     return@withContext
                 }
@@ -239,6 +246,7 @@ object MixedPlaylistQueue {
         version++
         plan = null
         spotifyRunUris = emptySet()
+        mappedSpotifyId = null
         sawPlayingCurrentSpotify = false
         lastAdvancedKey = ""
     }
@@ -300,8 +308,8 @@ object MixedPlaylistQueue {
     fun onLocalEnded(): Boolean {
         val p = plan ?: return false
         val cur = p.current() ?: return false
-        if (!p.isLocal(cur) && !(p.downloadPriority && LocalPlayer.current()?.id ==
-                com.music.spotui.data.offline.OfflineStore.localIdOf(com.music.spotui.data.offline.OfflineSongKey.of(cur)))) return false
+        if (!p.isLocal(cur) && LocalPlayer.current()?.id !=
+                com.music.spotui.data.offline.OfflineStore.localIdOf(com.music.spotui.data.offline.OfflineSongKey.of(cur))) return false
         val next = p.stepForward(SongPlayer.repeatMode.value, ::canPlay)
         if (next == null) {
             clear()
@@ -310,6 +318,19 @@ object MixedPlaylistQueue {
         lastAdvancedKey = ""
         playCurrent(p)
         return true
+    }
+
+    /** The queue keeps its original YTM identity while Spotify plays the matched recording. */
+    fun playSpotifySource(song: SongsModel, spotifyId: String, startMs: Long) {
+        val p = plan?.takeIf { it.owns(song) } ?: return
+        mappedSpotifyId = spotifyId
+        spotifyRunUris = setOf("spotify:track:$spotifyId")
+        sawPlayingCurrentSpotify = false
+        dispatching = true
+        try {
+            SongPlayer.playSong("spotify:track:$spotifyId", askExtensions = false, alone = true, positionMs = startMs)
+            SongPlayer.publishMixedQueue()
+        } finally { dispatching = false }
     }
 
     fun onSpotifyState(
@@ -324,10 +345,22 @@ object MixedPlaylistQueue {
     ) {
         val p = plan ?: return
         if (SongPlayer.repeatMode.value in 2..3) return
-        if (dispatching || LocalPlayer.active.value) return
+        if (dispatching || LocalPlayer.active.value || YtmWebPlayback.active) return
         val cur = p.current() ?: return
         if (p.isLocal(cur)) return
 
+        val mapped = mappedSpotifyId
+        if (mapped != null) {
+            if (trackId == mapped) {
+                if (!isPaused) sawPlayingCurrentSpotify = true
+                if (sawPlayingCurrentSpotify && wasPlaying && isPaused &&
+                    (positionMs == 0L || durationMs > 0L && predictedMs >= durationMs - 2_500L))
+                    advanceFromSpotify(p, "mapped-end:${p.index}:$mapped")
+            } else if (sawPlayingCurrentSpotify && uri.startsWith("spotify:track:")) {
+                advanceFromSpotify(p, "mapped-next:${p.index}:$mapped")
+            }
+            return
+        }
         val inRun = trackId.isNotBlank() && ("spotify:track:$trackId" in spotifyRunUris)
         if (inRun) {
             if (p.syncToSpotifyTrackId(trackId)) {
@@ -379,15 +412,15 @@ object MixedPlaylistQueue {
 
     private fun playCurrent(p: MixedQueuePlan, startMs: Long = 0L) {
         val entry = p.current() ?: return
+        mappedSpotifyId = null
+        sawPlayingCurrentSpotify = false
         SongPlayer.registerContextName(p.contextUri, p.contextName)
         dispatching = true
         try {
             if (p.isLocal(entry)) {
                 spotifyRunUris = emptySet()
                 sawPlayingCurrentSpotify = false
-                val store = com.music.spotui.data.offline.OfflineStore
-                val localTrack = if (entry.isDeviceFile) deviceFiles[entry.url]
-                    else store.tracks[com.music.spotui.data.offline.OfflineSongKey.of(entry)]?.takeIf { saved(entry) }?.let(store::toLocalTrack)
+                val localTrack = if (entry.isDeviceFile) deviceFiles[entry.url] else savedTrack(entry)
                 if (localTrack == null) {
                     dispatching = false
                     if (!step(forward = true)) clear()
@@ -403,7 +436,7 @@ object MixedPlaylistQueue {
                 )
             } else if (entry.url.removePrefix("catalog:").startsWith("ytmusic:track:")) {
                 spotifyRunUris = emptySet()
-                YtmWebPlayback.start(entry.url, listOf(entry), p.contextUri, p.contextName, startMs)
+                SongPlayer.playSong(entry.url, songs = listOf(entry), contextUri = p.contextUri, positionMs = startMs)
             } else {
                 val run = p.spotifyRunFrom(p.index)
                 val uris = run.map { "spotify:track:${it.spotifyTrackId}" }

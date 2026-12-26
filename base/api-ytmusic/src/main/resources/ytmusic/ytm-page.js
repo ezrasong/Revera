@@ -93,6 +93,11 @@
     // while the media waits for data, seeks, or has already paused.
     const measured = media && Number.isFinite(media.currentTime) && media.readyState > 0 && (st === 1 || st === 2 || st === 3 || st === 0);
     const loading = st === -1 || st === 3 || st === 5 || !!(measured && (media.seeking || (!media.paused && media.readyState < 3)));
+    const streamError = window.__reveraYtmPlaybackErrors?.forTrack(d.video_id);
+    const mediaError = media?.error?.code;
+    const status = p.getPlayerResponse?.()?.playabilityStatus?.status;
+    const error = streamError || ({ 2: 'MEDIA_NETWORK_ERROR', 3: 'MEDIA_DECODE_ERROR', 4: 'MEDIA_UNSUPPORTED' })[mediaError] ||
+      (status && !['OK', 'LIVE_STREAM_OFFLINE'].includes(status) ? 'UNPLAYABLE' : null);
     return {
       trackId: d.video_id || null,
       // Unstarted/cued are navigation states, not a user pause.
@@ -102,6 +107,7 @@
       durationMs: Math.round((Number(p.getDuration()) || 0) * 1000),
       ended: st === 0,
       ad: !!(p.classList && p.classList.contains('ad-showing')),
+      error,
       at: Date.now(),
     };
   };
@@ -117,8 +123,27 @@
 
   let last = '';
   let lastAt = 0;
+  let lastPaused = true;
   let observedPlayer = null;
   let confirmingListening = false;
+  let eventTickTimer = null;
+  let pollTimer = null;
+  const scheduleEventTick = () => {
+    if (eventTickTimer !== null) return;
+    eventTickTimer = setTimeout(() => {
+      eventTickTimer = null;
+      tick(true);
+    }, 0);
+  };
+  const schedulePoll = () => {
+    if (pollTimer !== null) clearTimeout(pollTimer);
+    const delay = audible && !lastPaused ? 1000 : 5000;
+    pollTimer = setTimeout(() => {
+      pollTimer = null;
+      tick(false);
+      schedulePoll();
+    }, delay);
+  };
   // The hidden official page can stop for its "Are you still listening?" dialog.
   // Confirm only that dialog, for our requested song, after an explicit resume.
   // Never turn a user/system pause into a generic auto-resume loop.
@@ -153,9 +178,13 @@
     let s = state();
     if (guard(s)) s = state();
     if (!s) return;
-    const key = [s.trackId, s.paused, s.buffering, s.ad, s.ended].join('|');
+    const prevActive = audible && !lastPaused;
+    lastPaused = s.paused;
+    const nextActive = audible && !lastPaused;
+    if (prevActive !== nextActive) schedulePoll();
+    const key = [s.trackId, s.paused, s.buffering, s.ad, s.ended, s.error].join('|');
     const now = Date.now();
-    if (force || key !== last || now - lastAt >= (audible && !s.paused ? 1000 : 5000)) { last = key; lastAt = now; post({ type: 'state', state: s }); }
+    if (force || key !== last || now - lastAt >= (nextActive ? 1000 : 5000)) { last = key; lastAt = now; post({ type: 'state', state: s }); }
   };
 
   const needPlayer = () => { const p = player(); if (!p) throw new Error('no player'); return p; };
@@ -169,12 +198,14 @@
         if (p && typeof p.unMute === 'function') p.unMute();
         document.querySelectorAll('video, audio').forEach(el => { el.muted = false; el.volume = 1; });
       } else document.querySelectorAll('video, audio').forEach(el => { hold(el); el.volume = SILENT; });
+      schedulePoll();
       return audible;
     },
     // Opens the song in the web app (its own navigation: its queue and history hold it, no page
     // load); 'load' when it falls back to loading its watch page, at once or when the app's
     // navigation did not bring the song within OPEN_CHECK_MS.
     open: (a) => {
+      window.__reveraYtmPlaybackErrors?.reset();
       want = String(a.videoId);
       store(want);
       const asked = want;
@@ -193,7 +224,7 @@
       }, OPEN_CHECK_MS);
       return 'inapp';
     },
-    want: (a) => { want = a.videoId ? String(a.videoId) : null; if (!want) wantsPlayback = false; store(want); tick(); return want; },
+    want: (a) => { window.__reveraYtmPlaybackErrors?.reset(); want = a.videoId ? String(a.videoId) : null; if (!want) wantsPlayback = false; store(want); tick(); return want; },
     pause: () => { wantsPlayback = false; needPlayer().pauseVideo(); tick(); return true; },
     resume: () => { const p = needPlayer(); wantsPlayback = true; unheard(); p.playVideo(); tick(true); return true; },
     seek: (a) => { needPlayer().seekTo(Math.max(0, Number(a.ms) || 0) / 1000, true); return true; },
@@ -221,14 +252,14 @@
 
   // Ready once the app's configuration is there (the player itself may come later, at the first song).
   const wait = setInterval(() => { if (cfg('INNERTUBE_CLIENT_VERSION') !== undefined || player()) { clearInterval(wait); announce(); tick(); } }, 250);
+  window.addEventListener('revera-ytm-playback-error', scheduleEventTick);
   // Media events (captured: they do not bubble) post the state as it changes; the slow tick is
   // the net for what no event says (the player's own state, a song the page started by itself).
-  ['play', 'playing', 'pause', 'waiting', 'seeked', 'ended', 'emptied', 'loadedmetadata', 'seeking', 'canplay', 'stalled'].forEach((t) =>
+  ['play', 'playing', 'pause', 'waiting', 'seeked', 'ended', 'emptied', 'loadedmetadata', 'seeking', 'canplay', 'stalled', 'error'].forEach((t) =>
     document.addEventListener(t, (e) => {
       if (e.target && (e.target.tagName === 'VIDEO' || e.target.tagName === 'AUDIO')) hold(e.target);
-      tick(true);
-      // Media events can precede the enclosing YouTube player's state update.
-      setTimeout(() => tick(true), 0);
+      // Coalesce rapid/duplicate media events to a single tick after the player updates its state.
+      scheduleEventTick();
     }, true));
-  setInterval(tick, 1000);
+  schedulePoll();
 })();

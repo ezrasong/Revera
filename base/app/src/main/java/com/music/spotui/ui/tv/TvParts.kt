@@ -13,7 +13,6 @@
 // Parts adapted from Android's JetStream sample (https://github.com/android/tv-samples), Copyright 2023 Google LLC, Apache License 2.0.
 package com.music.spotui.ui.tv
 
-import android.os.Build
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
@@ -25,7 +24,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -57,9 +55,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
@@ -68,6 +66,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -83,6 +82,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
@@ -97,6 +97,18 @@ internal val TvSubtle = Color(0xFF8A8A8E)
 /** The tabs of the floating bar, in their order. */
 internal enum class TvTab { Home, Library, Search, Extensions, NowPlaying, Settings }
 
+private val TvFocusAnimSpec = tween<Float>(150)
+private val TvColorAnimSpec = tween<Color>(150)
+private val PillShape = RoundedCornerShape(50)
+private val GradientCardShape = RoundedCornerShape(16.dp)
+private val HeroShape = RoundedCornerShape(14.dp)
+private val HeroCoverShape = RoundedCornerShape(10.dp)
+private val TopBarGlossBrush = Brush.verticalGradient(0f to Color(0x14FFFFFF), 0.5f to Color.Transparent)
+private val GradientCardScrim = Brush.verticalGradient(0.4f to Color.Transparent, 1f to Color(0xEB101012))
+private val CoverPlaceholderBrush = SolidColor(Color(0xFF1C1C1E))
+private val HeroHorizontalVeil = Brush.horizontalGradient(0f to Color.Black.copy(alpha = 0.85f), 0.55f to Color.Black.copy(alpha = 0.3f), 1f to Color.Transparent)
+private val HeroVerticalVeil = Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.5f)))
+
 /**
  * How a focused card looks, as tv-material's Card and JetStream's MovieCard draw it: a soft scale, a
  * white glow around it and JetStream's 3 dp light border. [focused] is read by the caller, so the
@@ -104,23 +116,42 @@ internal enum class TvTab { Home, Library, Search, Extensions, NowPlaying, Setti
  */
 @Composable
 internal fun Modifier.tvFocusLook(focused: Boolean, shape: RoundedCornerShape, corner: Dp, focusedScale: Float = 1.06f): Modifier {
-    val f by animateFloatAsState(if (focused) 1f else 0f, tween(150), label = "cardFocus")
+    val fState = animateFloatAsState(if (focused) 1f else 0f, TvFocusAnimSpec, label = "cardFocus")
     return this
-        .graphicsLayer { val s = 1f + (focusedScale - 1f) * f; scaleX = s; scaleY = s }
-        .drawBehind {
-            if (f <= 0f) return@drawBehind
-            // A glow of 20 dp: four widening rounded rects, fading out.
-            val glow = 20.dp.toPx()
-            for (i in 1..4) {
-                val g = glow * i / 4f
+        .graphicsLayer {
+            val s = 1f + (focusedScale - 1f) * fState.value
+            scaleX = s
+            scaleY = s
+        }
+        .drawWithContent {
+            val f = fState.value
+            if (f > 0f) {
+                val glow = 20.dp.toPx()
+                val baseCorner = corner.toPx()
+                for (i in 1..4) {
+                    val g = glow * i / 4f
+                    drawRoundRect(
+                        Color.White.copy(alpha = 0.06f * f * (5 - i) / 4f),
+                        topLeft = Offset(-g, -g),
+                        size = Size(size.width + 2 * g, size.height + 2 * g),
+                        cornerRadius = CornerRadius(baseCorner + g),
+                    )
+                }
+            }
+            drawContent()
+            if (f > 0f) {
+                val stroke = TvFocusBorder.toPx()
+                val half = stroke / 2f
+                val r = (corner.toPx() - half).coerceAtLeast(0f)
                 drawRoundRect(
-                    Color.White.copy(alpha = 0.06f * f * (5 - i) / 4f),
-                    topLeft = Offset(-g, -g), size = Size(size.width + 2 * g, size.height + 2 * g),
-                    cornerRadius = CornerRadius(corner.toPx() + g),
+                    color = TvOnSurface.copy(alpha = f),
+                    topLeft = Offset(half, half),
+                    size = Size(size.width - stroke, size.height - stroke),
+                    cornerRadius = CornerRadius(r),
+                    style = Stroke(width = stroke),
                 )
             }
         }
-        .border(TvFocusBorder, TvOnSurface.copy(alpha = f), shape)
 }
 
 /** A focusable card: [tvFocusLook] on the element that takes the focus. [onFocus] hears the focus too. */
@@ -143,19 +174,23 @@ internal fun Modifier.tvCard(
 /** A focusable round or pill control with a light fill when focused. */
 @Composable
 internal fun Modifier.tvPill(
-    shape: RoundedCornerShape = RoundedCornerShape(50),
+    shape: RoundedCornerShape = PillShape,
     base: Color = Color.Transparent,
     focusedFill: Color = Color(0x33FFFFFF),
     focusedScale: Float = 1.1f,
     onClick: () -> Unit,
 ): Modifier {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (focused) focusedScale else 1f, tween(150), label = "pillScale")
-    val fill by animateColorAsState(if (focused) focusedFill else base, tween(150), label = "pillFill")
+    val scaleState = animateFloatAsState(if (focused) focusedScale else 1f, TvFocusAnimSpec, label = "pillScale")
+    val fillState = animateColorAsState(if (focused) focusedFill else base, TvColorAnimSpec, label = "pillFill")
     return this
-        .graphicsLayer { scaleX = scale; scaleY = scale }
+        .graphicsLayer {
+            val s = scaleState.value
+            scaleX = s
+            scaleY = s
+        }
         .clip(shape)
-        .background(fill)
+        .drawBehind { drawRect(fillState.value) }
         .onFocusChanged { focused = it.isFocused }
         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
 }
@@ -174,22 +209,19 @@ internal fun TvTopBar(selected: TvTab, labels: Map<TvTab, String>, onSelect: (Tv
     val bounds = remember { mutableStateMapOf<TvTab, TabBounds>() }
     val density = LocalDensity.current
     // On Now Playing the bar fades away until the remote reaches it.
-    val alpha by animateFloatAsState(if (selected == TvTab.NowPlaying && !barFocused) 0f else 1f, tween(500), label = "barAlpha")
+    val alphaState = animateFloatAsState(if (selected == TvTab.NowPlaying && !barFocused) 0f else 1f, tween(500), label = "barAlpha")
     Box(
-        modifier.fillMaxWidth().onFocusChanged { barFocused = it.hasFocus }.graphicsLayer { this.alpha = alpha }.padding(vertical = 14.dp),
+        modifier.fillMaxWidth().onFocusChanged { barFocused = it.hasFocus }.graphicsLayer { this.alpha = alphaState.value }.padding(vertical = 14.dp),
         contentAlignment = Alignment.Center,
     ) {
         Box(
-            Modifier.clip(RoundedCornerShape(50)).background(Color(0xE61C1C1E))
-                .background(Brush.verticalGradient(0f to Color(0x14FFFFFF), 0.5f to Color.Transparent))
+            Modifier.clip(PillShape).background(Color(0xE61C1C1E))
+                .background(TopBarGlossBrush)
                 .padding(horizontal = 6.dp, vertical = 5.dp),
         ) {
             val target = (if (barFocused) focusedTab else null) ?: selected
             bounds[target]?.let { b ->
-                val left by animateDpAsState(b.left, label = "tabLeft")
-                val width by animateDpAsState(b.width, label = "tabWidth")
-                val pill by animateColorAsState(if (barFocused) TvOnSurface else Color(0x40FFFFFF), label = "tabPill")
-                Box(Modifier.offset(x = left).width(width).height(b.height).background(pill, RoundedCornerShape(50)))
+                TvTopBarIndicator(b, barFocused)
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 TvTab.entries.forEach { tab ->
@@ -203,7 +235,8 @@ internal fun TvTopBar(selected: TvTab, labels: Map<TvTab, String>, onSelect: (Tv
                     Box(
                         Modifier
                             .onGloballyPositioned { c ->
-                                with(density) { bounds[tab] = TabBounds(c.positionInParent().x.toDp(), c.size.width.toDp(), c.size.height.toDp()) }
+                                val next = with(density) { TabBounds(c.positionInParent().x.toDp(), c.size.width.toDp(), c.size.height.toDp()) }
+                                if (bounds[tab] != next) bounds[tab] = next
                             }
                             .onFocusChanged { if (it.isFocused) focusedTab = tab else if (focusedTab == tab) focusedTab = null }
                             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onSelect(tab) }
@@ -218,6 +251,21 @@ internal fun TvTopBar(selected: TvTab, labels: Map<TvTab, String>, onSelect: (Tv
     }
 }
 
+@Composable
+private fun TvTopBarIndicator(bounds: TabBounds, barFocused: Boolean) {
+    val leftState = animateDpAsState(bounds.left, label = "tabLeft")
+    val width by animateDpAsState(bounds.width, label = "tabWidth")
+    val pillState = animateColorAsState(if (barFocused) TvOnSurface else Color(0x40FFFFFF), label = "tabPill")
+    Box(
+        Modifier
+            .offset { IntOffset(leftState.value.roundToPx(), 0) }
+            .width(width)
+            .height(bounds.height)
+            .clip(PillShape)
+            .drawBehind { drawRect(pillState.value) },
+    )
+}
+
 /**
  * A square cover with its title and subtitle under it, for shelves and grids: Jetcaster's
  * PodcastCard in tv-material's StandardCardContainer. The card and its title take the focus as
@@ -226,7 +274,7 @@ internal fun TvTopBar(selected: TvTab, labels: Map<TvTab, String>, onSelect: (Tv
 @Composable
 internal fun TvAlbumCard(title: String, subtitle: String, coverUrl: String, size: Dp, round: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val corner = if (round) size / 2 else 12.dp
-    val shape = RoundedCornerShape(corner)
+    val shape = remember(corner) { RoundedCornerShape(corner) }
     var focused by remember { mutableStateOf(false) }
     Column(
         modifier.width(size).onFocusChanged { focused = it.hasFocus }
@@ -247,11 +295,10 @@ internal fun TvAlbumCard(title: String, subtitle: String, coverUrl: String, size
 /** A big square card whose title sits on a dark scrim over the cover (the lead shelf of Home). */
 @Composable
 internal fun TvGradientCard(title: String, subtitle: String, coverUrl: String, width: Dp, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(16.dp)
-    Box(modifier.width(width).aspectRatio(1f).tvCard(shape, 16.dp, focusedScale = 1.05f, onClick = onClick)) {
-        TvCover(coverUrl, Modifier.fillMaxSize(), shape, seed = title)
+    Box(modifier.width(width).aspectRatio(1f).tvCard(GradientCardShape, 16.dp, focusedScale = 1.05f, onClick = onClick)) {
+        TvCover(coverUrl, Modifier.fillMaxSize(), GradientCardShape, seed = title)
         // A dark scrim, not the cover's own colour: a palette read for every card is too much for a weak TV.
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.4f to Color.Transparent, 1f to Color(0xEB101012))))
+        Box(Modifier.fillMaxSize().background(GradientCardScrim))
         Column(Modifier.align(Alignment.BottomStart).padding(16.dp)) {
             Text(title, style = TvType.titleLarge.copy(shadow = TvType.overImage), color = Color.White, fontWeight = FontWeight.Bold,
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -268,7 +315,7 @@ internal fun TvGradientCard(title: String, subtitle: String, coverUrl: String, w
 @Composable
 internal fun TvCover(url: String, modifier: Modifier, shape: RoundedCornerShape = RoundedCornerShape(8.dp), seed: String = "") {
     val placeholder = url.isBlank() && seed.isNotEmpty()
-    Box(modifier.clip(shape).background(if (placeholder) tvSeedBrush(seed) else SolidColor(Color(0xFF1C1C1E))), contentAlignment = Alignment.Center) {
+    Box(modifier.clip(shape).background(if (placeholder) tvSeedBrush(seed) else CoverPlaceholderBrush), contentAlignment = Alignment.Center) {
         if (url.isNotBlank()) GlideImage(model = url, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         else Icon(Icons.Default.MusicNote, null, tint = Color.White.copy(alpha = if (placeholder) 0.4f else 0.2f), modifier = Modifier.size(40.dp))
     }
@@ -282,7 +329,7 @@ internal fun TvCover(url: String, modifier: Modifier, shape: RoundedCornerShape 
 internal fun TvIconButton(icon: ImageVector, label: String, size: Dp = 48.dp, tint: Color = Color.White, base: Color = Color(0x1FFFFFFF),
                           modifier: Modifier = Modifier, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
-    val f by animateFloatAsState(if (focused) 1f else 0f, tween(150), label = "iconFocus")
+    val fState = animateFloatAsState(if (focused) 1f else 0f, TvFocusAnimSpec, label = "iconFocus")
     val focusedFill = if (base == Color.White) Color.White else TvOnSurface
     val iconTint = when {
         !focused -> tint
@@ -291,12 +338,17 @@ internal fun TvIconButton(icon: ImageVector, label: String, size: Dp = 48.dp, ti
     }
     Box(
         modifier.size(size)
-            .graphicsLayer { val s = 1f + 0.1f * f; scaleX = s; scaleY = s }
+            .graphicsLayer {
+                val s = 1f + 0.1f * fState.value
+                scaleX = s
+                scaleY = s
+            }
             .drawBehind {
+                val f = fState.value
                 if (f > 0f) drawCircle(Color.White.copy(alpha = 0.16f * f), radius = this.size.minDimension / 2 + 6.dp.toPx())
             }
             .clip(CircleShape)
-            .background(lerp(base, focusedFill, f))
+            .drawBehind { drawRect(lerp(base, focusedFill, fState.value)) }
             .onFocusChanged { focused = it.isFocused }
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -322,12 +374,26 @@ internal fun TvHero(items: List<TvHeroItem>, modifier: Modifier = Modifier, onOp
     LaunchedEffect(focused, index, items.size) {
         if (!focused && items.size > 1) { delay(8_000); index = (index + 1) % items.size }
     }
-    val shape = RoundedCornerShape(14.dp)
-    val border by animateFloatAsState(if (focused) 1f else 0f, tween(150), label = "heroBorder")
+    val borderState = animateFloatAsState(if (focused) 1f else 0f, TvFocusAnimSpec, label = "heroBorder")
     Box(
         modifier.fillMaxWidth().height(300.dp)
-            .border(TvFocusBorder, TvOnSurface.copy(alpha = border), shape)
-            .clip(shape)
+            .drawWithContent {
+                drawContent()
+                val a = borderState.value
+                if (a > 0f) {
+                    val stroke = TvFocusBorder.toPx()
+                    val half = stroke / 2f
+                    val r = (14.dp.toPx() - half).coerceAtLeast(0f)
+                    drawRoundRect(
+                        color = TvOnSurface.copy(alpha = a),
+                        topLeft = Offset(half, half),
+                        size = Size(size.width - stroke, size.height - stroke),
+                        cornerRadius = CornerRadius(r),
+                        style = Stroke(width = stroke),
+                    )
+                }
+            }
+            .clip(HeroShape)
             .onFocusChanged { focused = it.isFocused }
             .onKeyEvent { e ->
                 if (e.type != KeyEventType.KeyDown) return@onKeyEvent false
@@ -339,7 +405,10 @@ internal fun TvHero(items: List<TvHeroItem>, modifier: Modifier = Modifier, onOp
             }
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onOpen(index) },
     ) {
-        Crossfade(index.coerceIn(0, items.lastIndex), animationSpec = tween(1000), label = "hero") { i -> TvHeroSlide(items[i]) }
+        // Keep the outgoing slide's item even if a refresh shortens the list.
+        Crossfade(items[index.coerceIn(0, items.lastIndex)], animationSpec = tween(1000), label = "hero") { item ->
+            TvHeroSlide(item)
+        }
         if (items.size > 1) {
             Row(
                 Modifier.align(Alignment.BottomEnd).padding(24.dp).clip(RoundedCornerShape(4.dp)).background(Color.White.copy(alpha = 0.1f)).padding(8.dp),
@@ -359,17 +428,21 @@ private fun TvHeroSlide(item: TvHeroItem) {
     val tint = rememberTvTint(item.imageUrl, item.title)
     Box(Modifier.fillMaxSize().background(lerp(tint, Color.Black, 0.45f))) {
         if (item.imageUrl.isNotBlank()) {
-            GlideImage(model = item.imageUrl, contentDescription = null, contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().alpha(0.6f).then(if (Build.VERSION.SDK_INT >= 31) Modifier.blur(40.dp) else Modifier))
+            GlideImage(
+                model = item.imageUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().alpha(0.6f),
+                requestBuilderTransform = { it.override(128, 128) },
+            )
         } else {
             val (a, b) = tvSeedColors(item.title)
             Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(b, a))))
         }
         // JetStream's veils: dark from the left where the words are, and towards the bottom.
-        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to Color.Black.copy(alpha = 0.85f), 0.55f to Color.Black.copy(alpha = 0.3f), 1f to Color.Transparent)))
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.5f)))))
-        val coverShape = RoundedCornerShape(10.dp)
-        TvCover(item.imageUrl, Modifier.align(Alignment.CenterEnd).padding(end = 56.dp).size(212.dp).shadow(24.dp, coverShape), coverShape, seed = item.title)
+        Box(Modifier.fillMaxSize().background(HeroHorizontalVeil))
+        Box(Modifier.fillMaxSize().background(HeroVerticalVeil))
+        TvCover(item.imageUrl, Modifier.align(Alignment.CenterEnd).padding(end = 56.dp).size(212.dp).shadow(24.dp, HeroCoverShape), HeroCoverShape, seed = item.title)
         Column(Modifier.align(Alignment.BottomStart).fillMaxWidth(0.58f).padding(start = 36.dp, bottom = 32.dp, end = 16.dp)) {
             if (item.kind.isNotBlank()) {
                 Text(item.kind.uppercase(), color = TvAccent, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.6.sp)
@@ -388,24 +461,42 @@ private fun TvHeroSlide(item: TvHeroItem) {
 @Composable
 internal fun TvShelfSkeleton(rows: Int = 3, hero: Boolean = false) {
     val t = rememberInfiniteTransition(label = "sk")
-    val a by t.animateFloat(0.05f, 0.16f, infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse), label = "a")
-    val bar = Color.White.copy(alpha = a)
+    val alphaState = t.animateFloat(0.05f, 0.16f, infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse), label = "a")
+    val alphaProvider = remember(alphaState) { { alphaState.value } }
     Column(Modifier.fillMaxSize().padding(top = 20.dp), verticalArrangement = Arrangement.spacedBy(TvSpace.section)) {
-        if (hero) Box(Modifier.padding(horizontal = TvSpace.start).fillMaxWidth().height(300.dp).clip(RoundedCornerShape(14.dp)).background(bar))
-        else SkeletonRow(bar, 196.dp, 5)
-        repeat(rows) { SkeletonRow(bar, 156.dp, 7) }
+        if (hero) {
+            Box(
+                Modifier.padding(horizontal = TvSpace.start).fillMaxWidth().height(300.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .drawBehind { drawRect(Color.White.copy(alpha = alphaProvider())) }
+            )
+        } else {
+            SkeletonRow(alphaProvider, 196.dp, 5)
+        }
+        repeat(rows) { SkeletonRow(alphaProvider, 156.dp, 7) }
     }
 }
 
 @Composable
-private fun SkeletonRow(bar: Color, cardSize: Dp, cards: Int) {
+private fun SkeletonRow(alphaProvider: () -> Float, cardSize: Dp, cards: Int) {
     Column {
-        Box(Modifier.padding(start = TvSpace.start, bottom = 16.dp).width(200.dp).height(22.dp).clip(RoundedCornerShape(5.dp)).background(bar))
+        Box(
+            Modifier.padding(start = TvSpace.start, bottom = 16.dp).width(200.dp).height(22.dp)
+                .clip(RoundedCornerShape(5.dp))
+                .drawBehind { drawRect(Color.White.copy(alpha = alphaProvider())) }
+        )
         Row(Modifier.padding(start = TvSpace.start), horizontalArrangement = Arrangement.spacedBy(TvSpace.item)) {
             repeat(cards) {
                 Column {
-                    Box(Modifier.size(cardSize).clip(RoundedCornerShape(12.dp)).background(bar))
-                    Box(Modifier.padding(top = 12.dp).width(cardSize * 0.7f).height(12.dp).clip(RoundedCornerShape(4.dp)).background(bar))
+                    Box(
+                        Modifier.size(cardSize).clip(RoundedCornerShape(12.dp))
+                            .drawBehind { drawRect(Color.White.copy(alpha = alphaProvider())) }
+                    )
+                    Box(
+                        Modifier.padding(top = 12.dp).width(cardSize * 0.7f).height(12.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .drawBehind { drawRect(Color.White.copy(alpha = alphaProvider())) }
+                    )
                 }
             }
         }

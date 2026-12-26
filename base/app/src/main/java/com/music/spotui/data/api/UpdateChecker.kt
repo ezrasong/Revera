@@ -172,7 +172,27 @@ object UpdateChecker {
         val expected = project.pathSegments + listOf("releases", "download", tag)
         if (url.scheme != project.scheme || url.host != project.host || url.port != project.port ||
             path.dropLast(1) != expected || !Regex("[A-Za-z0-9._-]+\\.apk").matches(path.last())) return ""
-        return directBase.toHttpUrl().newBuilder().encodedPath(url.encodedPath).build().toString()
+        val base = directBase.toHttpUrlOrNull() ?: return ""
+        if (base.scheme != "https") return ""
+        return base.newBuilder().encodedPath(url.encodedPath).build().toString()
+    }
+
+    /** Re-validates a direct APK URL (from cache or caller) against [directBase] and release path structure. */
+    internal fun validateDirectApkUrl(apkUrl: String, version: String, directBase: String = BuildConfig.UPDATE_BASE_URL): String {
+        if (apkUrl.isBlank() || directBase.isBlank()) return ""
+        val url = apkUrl.toHttpUrlOrNull() ?: return ""
+        val base = directBase.toHttpUrlOrNull() ?: return ""
+        val project = BuildConfig.PROJECT_URL.toHttpUrlOrNull() ?: return ""
+        if (url.scheme != "https" || base.scheme != "https") return ""
+        if (url.host != base.host || url.port != base.port) return ""
+        val path = url.pathSegments
+        val prefix = project.pathSegments + listOf("releases", "download")
+        if (path.size != prefix.size + 2) return ""
+        if (path.take(prefix.size) != prefix) return ""
+        val tag = path[prefix.size]
+        if (tag != version && tag != "v$version") return ""
+        if (!Regex("[A-Za-z0-9._-]+\\.apk").matches(path.last())) return ""
+        return url.toString()
     }
 
     /** The newer release last seen, dismissed or not (no request): what Settings > About shows. */
@@ -184,7 +204,9 @@ object UpdateChecker {
         if (prefs.getString("source", null) != source) return null
         val version = prefs.getString("version", null) ?: return null
         val url = prefs.getString("url", null) ?: return null
-        val release = Release(version, url, prefs.getString("notes", null).orEmpty(), prefs.getString("apk", null).orEmpty(),
+        val apk = prefs.getString("apk", null).orEmpty()
+        val release = Release(version, url, prefs.getString("notes", null).orEmpty(),
+            if (personal) apk else validateDirectApkUrl(apk, version, source),
             prefs.getLong("version_code", 0), prefs.getString("sha256", null))
         if (!manual && prefs.getString("dismissed", null) == dismissalKey(release)) return null
         return release.takeIf { isUpdate(it, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE.toLong()) }

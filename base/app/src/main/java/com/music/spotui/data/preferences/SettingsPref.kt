@@ -41,6 +41,8 @@ object GeniusPref {
     fun set(c: Context, value: Boolean) {
         on = value
         prefs(c).edit().putBoolean(KEY, value).apply()
+        if (com.music.spotui.extensions.Extensions.isReady && com.music.spotui.extensions.BuiltinExtensions.enabled("genius") != value)
+            com.music.spotui.extensions.Extensions.setEnabled(com.music.spotui.extensions.BuiltinExtensions.id("genius"), value)
         if (!value) com.music.spotui.data.api.GeniusMeaning.forget()
         // Lyrics read from Genius before are not kept: the song is read again from the others.
         com.music.spotui.data.api.LyricsApi.forgetAll()
@@ -375,6 +377,25 @@ object LiquidGlassPref {
     fun set(c: Context, value: Boolean) {
         on = value
         prefs(c).edit().putBoolean(KEY, value).apply()
+    }
+}
+
+/**
+ * Lite Glass (reduced GPU effects) preference for the Immersive shell: AUTO by default, so
+ * low-RAM hardware and devices hitting shader allocation failures drop heavy multi-pass effects.
+ */
+object LiteGlassPref {
+    private const val KEY = "immersive_lite_glass_mode"
+    var mode by androidx.compose.runtime.mutableStateOf(
+        com.music.spotui.ui.immersive.shell.backdrop.LiteGlassMode.fromWire(
+            prefs(com.music.spotui.di.Graph.app).getString(KEY, null),
+        ),
+    )
+        private set
+
+    fun set(c: Context, value: com.music.spotui.ui.immersive.shell.backdrop.LiteGlassMode) {
+        mode = value
+        prefs(c).edit().putString(KEY, value.wire).apply()
     }
 }
 

@@ -44,6 +44,10 @@ object OfflineCollections {
     private const val SYNC_EVERY_MS = 6 * 3_600_000L
     private lateinit var file: File
     private val lock = Any()
+    private val ioExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "OfflineCollections-IO").apply { isDaemon = true }
+    }
+    internal fun drainIo() { runCatching { ioExecutor.submit {}.get() } }
     // A refresh that fails (no network, a page that cannot be read) is logged, never a crash of the app.
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> Log.w(TAG, "refresh failed: ${e.javaClass.simpleName}: ${e.message}") })
 
@@ -61,6 +65,7 @@ object OfflineCollections {
 
     /** Reads the downloaded lists again (main thread): another account's downloads were put in place. */
     fun reopen() {
+        drainIo()
         synchronized(lock) { collections.clear(); singles.clear() }
         runCatching { read(file.readText()) }
     }
@@ -91,7 +96,11 @@ object OfflineCollections {
     }
 
     /** Download a song on its own. */
-    fun downloadSong(song: SongsModel, quality: com.music.spotui.data.preferences.DownloadQuality? = null) {
+    fun downloadSong(
+        song: SongsModel,
+        quality: com.music.spotui.data.preferences.DownloadQuality? = null,
+        sourceId: String? = null,
+    ) {
         // Episodes have no track id and their own downloader (PodcastDownloader): sending one
         // here would only be dropped, or worse, hit the track download path.
         if (OfflineSongKey.of(song).isBlank() || episodeKeyOf(song) != null) return
@@ -99,7 +108,21 @@ object OfflineCollections {
         if (!OfflineDownloader.ready()) return
         synchronized(lock) { singles += OfflineSongKey.of(song) }
         save()
-        OfflineDownloader.enqueue(listOf(song), quality)
+        OfflineDownloader.enqueue(listOf(song), quality, sourceId = sourceId)
+    }
+
+    /** Replace an already-downloaded song by re-downloading it (optionally from [sourceId]). */
+    fun redownloadSong(
+        song: SongsModel,
+        quality: com.music.spotui.data.preferences.DownloadQuality? = null,
+        sourceId: String? = null,
+    ) {
+        val key = OfflineSongKey.of(song)
+        if (key.isBlank() || episodeKeyOf(song) != null) return
+        if (!OfflineDownloader.ready()) return
+        synchronized(lock) { singles += key }
+        save()
+        OfflineDownloader.redownload(song, quality, sourceId = sourceId)
     }
 
     /**
@@ -127,12 +150,19 @@ object OfflineCollections {
         OfflineDownloader.enqueue(page.tracks, quality)
     }
 
+    private fun keptTrackIds(): Set<String> {
+        val kept = synchronized(lock) { HashSet(singles) }
+        collections.values.forEach { kept.addAll(it.trackIds) }
+        return kept
+    }
+
     /** Stop keeping a list: its songs go, unless another reason keeps them. */
     fun remove(uri: String) {
         val c = collections.remove(uri) ?: return
         save()
         com.music.spotui.data.api.ScreenCache.dropOfflinePage(uri.substringAfterLast(':'))
-        c.trackIds.filterNot { isKept(it) }.forEach { OfflineDownloader.remove(it) }
+        val kept = keptTrackIds()
+        c.trackIds.filterNot { it in kept }.forEach { OfflineDownloader.remove(it) }
     }
 
     fun removeAll() {
@@ -158,7 +188,10 @@ object OfflineCollections {
         keepPage(page)
         val missing = songs.filter { !OfflineStore.isDownloaded(OfflineSongKey.of(it)) && OfflineStore.status[OfflineSongKey.of(it)] == null }
         if (missing.isNotEmpty()) OfflineDownloader.enqueue(missing, com.music.spotui.data.preferences.DownloadQuality.saved(c.quality), auto = true)
-        gone.filterNot { isKept(it) || isEpisodeKey(it) }.forEach { OfflineDownloader.remove(it) }
+        if (gone.isNotEmpty()) {
+            val kept = keptTrackIds()
+            gone.filterNot { it in kept || isEpisodeKey(it) }.forEach { OfflineDownloader.remove(it) }
+        }
         if (missing.isNotEmpty() || gone.isNotEmpty()) Log.i(TAG, "${page.name}: +${missing.size} -${gone.size}")
     }
 
@@ -230,6 +263,7 @@ object OfflineCollections {
 
     private fun save() {
         if (!::file.isInitialized) return
+        val target = file
         val text = synchronized(lock) {
             val lists = JSONArray()
             collections.values.forEach { c ->
@@ -238,8 +272,10 @@ object OfflineCollections {
             }
             JSONObject().put("version", 1).put("lists", lists).put("singles", JSONArray(singles.toList())).toString()
         }
-        runCatching { com.music.spotui.data.writeTextSafely(file, text) }
-            .onFailure { AppLog.d("offline: downloaded lists not saved: ${it.message}") }
+        ioExecutor.execute {
+            runCatching { com.music.spotui.data.writeTextSafely(target, text) }
+                .onFailure { AppLog.d("offline: downloaded lists not saved: ${it.message}") }
+        }
     }
 
     private fun read(text: String) {

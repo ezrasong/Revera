@@ -72,7 +72,7 @@ internal object NetworkReport {
                 else -> "other"
             }
             val vpn = caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
-            val privateDns = when {
+            val privateDns = if (android.os.Build.VERSION.SDK_INT < 28) "unsupported" else when {
                 link?.isPrivateDnsActive != true -> "off"
                 link?.privateDnsServerName != null -> "strict"
                 else -> "opportunistic"
@@ -87,7 +87,7 @@ internal object NetworkReport {
 
 /** The last observed call state and its changes, delivered on the main thread. */
 object PhoneCall {
-    var busy: Boolean = false
+    @Volatile var busy: Boolean = false
         private set
     var listener: ((busy: Boolean) -> Unit)? = null
 

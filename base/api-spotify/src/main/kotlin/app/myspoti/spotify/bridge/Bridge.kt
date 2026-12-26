@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -29,7 +30,12 @@ class BridgeException(message: String) : Exception(message)
  * Request/response over a [BridgeHost], plus the page's pushed events. [clock] (epoch ms) is the
  * one the bridge and its player read: tests give a virtual one, so their waits take no real time.
  */
-class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: () -> Long = System::currentTimeMillis) {
+class Bridge(
+    private val host: BridgeHost,
+    scope: CoroutineScope,
+    val clock: () -> Long = System::currentTimeMillis,
+    private val parseDispatcher: kotlinx.coroutines.CoroutineDispatcher = kotlinx.coroutines.Dispatchers.Default,
+) {
     private val ids = AtomicInteger(0)
 
     /** Diagnostics: receives one line per call, result and page message. */
@@ -61,7 +67,18 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: () 
             // A message the bridge did not write (another script, a future page) must never
             // end this collector: it runs on the main thread, where a throw kills the app.
             host.messages.collect { raw ->
-                runCatching { handle(raw) }.onFailure { logger?.invoke("page message dropped: ${it.message}") }
+                val generation = pagesGone
+                try {
+                    val message = if (raw.length >= 4_096) {
+                        kotlinx.coroutines.withContext(parseDispatcher) {
+                            json.parseToJsonElement(raw) as? JsonObject
+                        }
+                    } else {
+                        json.parseToJsonElement(raw) as? JsonObject
+                    } ?: return@collect
+                    if (generation == pagesGone) handle(raw, message)
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) { logger?.invoke("page message dropped: ${e.javaClass.simpleName}") }
             }
         }
     }
@@ -106,8 +123,7 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: () 
         _events.tryEmit(Event("licence", msg, pagesGone))
     }
 
-    private fun handle(raw: String) {
-        val msg = runCatching { json.parseToJsonElement(raw) }.getOrNull() as? JsonObject ?: return
+    private fun handle(raw: String, msg: JsonObject) {
         // Lenient reads: a field of an unexpected type counts as missing.
         fun field(name: String) = msg[name] as? JsonPrimitive
         val type = field("type")?.contentOrNull
@@ -151,14 +167,20 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: () 
     }
 
     /** Injects the bridge into the current page. Hosts call this after each page load. */
+    private val injectionLock = kotlinx.coroutines.sync.Mutex()
+
     suspend fun inject() {
-        // onPageFinished can fire twice for one page load (a redirect settling): a second
-        // injection into the SAME page must not announce "ready" again, or every ready
-        // collector (state refresh, web token, audio quality, volume) runs twice. The page
-        // re-announces only when the host is not ready (a page it thought it had lost).
-        // The page's generation goes in with it: a call made for a page that went away is refused
-        // by the next one (see [call]) instead of running there.
-        host.evaluate("window.__mspPage = $pagesGone; window.__mspReannounce = ${!_ready.value}; ${BridgeScript.source}")
+        val generation = pagesGone
+        injectionLock.withLock {
+            if (generation != pagesGone) return@withLock
+            // onPageFinished can fire twice for one page load (a redirect settling): a second
+            // injection into the SAME page must not announce "ready" again, or every ready
+            // collector (state refresh, web token, audio quality, volume) runs twice. The page
+            // re-announces only when the host is not ready (a page it thought it had lost).
+            // The page's generation goes in with it: a call made for a page that went away is refused
+            // by the next one (see [call]) instead of running there.
+            host.evaluate("window.__mspPage = $generation; window.__mspReannounce = ${!_ready.value}; ${BridgeScript.source}")
+        }
     }
 
     /**
@@ -184,14 +206,19 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: () 
      * True when the page answers a trivial call within [timeoutMs]. `bridge.version` is
      * synchronous in the page: no answer means the page itself is frozen, not the player busy.
      */
-    suspend fun ping(timeoutMs: Long = 3_000): Boolean = runCatching { call("bridge.version", timeoutMs = timeoutMs) }.isSuccess
+    suspend fun ping(timeoutMs: Long = 3_000): Boolean = try {
+        call("bridge.version", timeoutMs = timeoutMs)
+        true
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) { false }
 
     /**
      * Calls [method] in the page. [quiet]: a poll made every few seconds, only its failures are
      * logged (and it does not wake an idle page, [BridgeHost.commandComing]). [label]: who sends
      * it, written in its log line (a play's origin).
      */
-    suspend fun call(method: String, args: JsonObject = JsonObject(emptyMap()), timeoutMs: Long = 20_000, quiet: Boolean = false, label: String? = null): JsonElement {
+    suspend fun call(method: String, args: JsonObject = EMPTY_ARGS, timeoutMs: Long = 20_000, quiet: Boolean = false, label: String? = null): JsonElement {
         if (!_ready.value) onCallUnready?.invoke()
         if (!quiet) host.commandComing()
         // The page is reloading: nothing would answer, the call would only wait for its timeout.
@@ -207,7 +234,7 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: () 
             val started = clock()
             if (!quiet && verbose) logger?.invoke("call #$id $method${label?.let { " ($it)" }.orEmpty()} ${LogMask.shown(args.toString())}")
             // Run only by the page it was made for (the generation set by inject), which says so.
-            val script = "(window.Myspoti && window.__mspPage === $page) ? (window.Myspoti.call($id, ${json.encodeToString(JsonElement.serializer(), kotlinx.serialization.json.JsonPrimitive(method))}, $args).catch(() => {}), true) : false"
+            val script = "(window.Myspoti && window.__mspPage === $page) ? (window.Myspoti.call($id, ${JsonPrimitive(method)}, $args).catch(() => {}), true) : false"
             return try {
                 // withTimeoutOrNull, not withTimeout: a timeout must surface as a
                 // BridgeException, not as a CancellationException — callers in plain
@@ -232,6 +259,8 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: () 
                     val shown = if (method == "token.get") "(token hidden)" else LogMask.shown(it.toString())
                     logger?.invoke("call #$id $method ok in ${clock() - started} ms: $shown")
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 logger?.invoke("call #$id $method${if (quiet) " " + LogMask.shown(args.toString(), 100) else ""} FAILED after ${clock() - started} ms: ${LogMask.shown(e.message.orEmpty())}")
                 throw e
@@ -243,6 +272,7 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: () 
 
     companion object {
         val json = Json { ignoreUnknownKeys = true }
+        private val EMPTY_ARGS = JsonObject(emptyMap())
 
         /** A buffering flip of the same song is logged at most this often (see stateWorthLogging). */
         const val STATE_EVERY_MS = 5_000L

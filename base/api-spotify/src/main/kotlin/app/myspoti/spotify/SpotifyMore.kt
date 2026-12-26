@@ -1,5 +1,7 @@
 package app.myspoti.spotify
 
+import kotlinx.coroutines.sync.withLock
+
 import app.myspoti.api.Account
 import app.myspoti.api.Audiobook
 import app.myspoti.api.BrowsePage
@@ -74,9 +76,11 @@ internal fun episodeAudio(json: JsonElement): EpisodeAudio {
     )
 }
 
+private val PROMOTION_RE = Regex("Promotion|Sponsor|Advert|(^|[a-z])Ad([A-Z]|$)")
+
 /** Promotions and ads (HomePromotionShelf, sponsored cards…): never shown as content. */
 internal fun isPromotion(typename: String?): Boolean =
-    typename != null && Regex("Promotion|Sponsor|Advert|(^|[a-z])Ad([A-Z]|$)").containsMatchIn(typename)
+    typename != null && PROMOTION_RE.containsMatchIn(typename)
 
 private fun shelf(section: JsonElement): Shelf? {
     if (isPromotion(section.at("data").typename()) || isPromotion(section.typename())) return null
@@ -255,10 +259,23 @@ class SpotifyUsers(private val gql: Gql, private val bridge: Bridge, private val
         fun blockedAnswer(body: String): Boolean = body.length >= 2 && body[0] == '\u0008' && body[1] == '\u0001'
     }
 
-    override suspend fun me(): Account {
-        val p = gql.query("profileAttributes", vars()).at("data.me.profile")
-        val a = gql.query("accountAttributes", vars()).at("data.me.account")
-        return Account(
+    private data class AccountSnapshot(val generation: Long, val page: Int, val at: Long, val account: Account)
+    private val accountGeneration = java.util.concurrent.atomic.AtomicLong()
+    @Volatile private var accountSnapshot: AccountSnapshot? = null
+    private val accountLock = kotlinx.coroutines.sync.Mutex()
+
+    override suspend fun me(): Account = accountLock.withLock {
+        val generation = accountGeneration.get()
+        val page = bridge.pagesGone
+        val now = System.nanoTime()
+        accountSnapshot?.takeIf { it.generation == generation && it.page == page && now - it.at in 0L..5_000_000_000L }
+            ?.let { return@withLock it.account }
+        val (p, a) = kotlinx.coroutines.coroutineScope {
+            val profile = async { gql.query("profileAttributes", vars()).at("data.me.profile") }
+            val attrs = async { gql.query("accountAttributes", vars()).at("data.me.account") }
+            profile.await() to attrs.await()
+        }
+        val account = Account(
             uri = p.str("uri") ?: "",
             username = p.str("username") ?: "",
             name = p.str("name") ?: p.str("username") ?: "",
@@ -266,6 +283,11 @@ class SpotifyUsers(private val gql: Gql, private val bridge: Bridge, private val
             premium = a.str("product")?.equals("FREE", ignoreCase = true) == false,
             country = a.str("country"),
         )
+        if (generation != accountGeneration.get() || page != bridge.pagesGone)
+            throw app.myspoti.spotify.bridge.BridgeException("account changed while reading profile")
+        if (account.username.isNotBlank() && account.uri.isNotBlank())
+            accountSnapshot = AccountSnapshot(generation, page, System.nanoTime(), account)
+        account
     }
 
     override suspend fun profile(userUri: Uri): UserProfile {
@@ -311,7 +333,12 @@ class SpotifyUsers(private val gql: Gql, private val bridge: Bridge, private val
     override suspend fun isFollowing(userUris: List<Uri>): List<Boolean> {
         val r = gql.query("isFollowingUsers", vars("uris" to userUris))
         val list = r.list("data.users")
-        return userUris.map { u -> list.firstOrNull { it.str("uri") == u }?.bool("following") ?: false }
+        val byUri = HashMap<String, Boolean>(list.size)
+        for (el in list) {
+            val u = el.str("uri") ?: continue
+            byUri.putIfAbsent(u, el.bool("following") ?: false)
+        }
+        return userUris.map { byUri[it] ?: false }
     }
 
     // The Web Player's "Block" in a profile's menu is a plain spclient call on the social graph, with
@@ -329,7 +356,11 @@ class SpotifyUsers(private val gql: Gql, private val bridge: Bridge, private val
     private suspend fun ownUsername(): String = username ?: me().username.also { username = it }
 
     /** Another page load may be another account: the next [ownUsername] asks again. */
-    internal fun forgetUsername() { username = null }
+    internal fun forgetUsername() {
+        accountGeneration.incrementAndGet()
+        accountSnapshot = null
+        username = null
+    }
 
     override suspend fun blockUser(userUri: Uri) = writeBlock("POST", userUri)
     override suspend fun unblockUser(userUri: Uri) = writeBlock("DELETE", userUri)
@@ -497,7 +528,11 @@ class SpotifyDevices(private val bridge: Bridge, private val http: SpotifyHttp? 
     override suspend fun refresh() {
         val own = ownDeviceId()
         val stale = staleOwnDeviceIds()
-        _devices.value = (bridge.service("ConnectDevicesAPI", "getDevices") as? JsonArray).orEmpty().mapNotNull { d ->
+        val generation = bridge.pagesGone
+        val response = bridge.service("ConnectDevicesAPI", "getDevices") as? JsonArray
+            ?: throw app.myspoti.spotify.bridge.BridgeException("device list unavailable")
+        if (generation != bridge.pagesGone) throw app.myspoti.spotify.bridge.BridgeException("device list page changed")
+        _devices.value = response.mapNotNull { d ->
             val id = d.str("id") ?: return@mapNotNull null
             Device(
                 id = id,
@@ -552,6 +587,7 @@ class SpotifyJam(private val bridge: Bridge, private val http: SpotifyHttp) : Ja
 
     private fun parse(s: JsonElement?): JamSession? {
         val id = s.str("session_id") ?: s.str("sessionId") ?: return null
+        val ownerId = s.str("session_owner_id") ?: s.str("sessionOwnerId")
         val members = (s.list("session_members").ifEmpty { s.list("sessionMembers") }).map { m ->
             JamMember(
                 userUri = "spotify:user:" + (m.str("username") ?: m.str("id") ?: ""),
@@ -559,7 +595,7 @@ class SpotifyJam(private val bridge: Bridge, private val http: SpotifyHttp) : Ja
                 imageUrl = m.str("image_url") ?: m.str("imageUrl") ?: m.str("large_image_url"),
                 // session_owner_id is the member's id (hex), not its username.
                 host = m.bool("is_host") ?: m.bool("isHost")
-                    ?: ((s.str("session_owner_id") ?: s.str("sessionOwnerId")).let { o -> o != null && (m.str("id") == o || m.str("username") == o) }),
+                    ?: (ownerId != null && (m.str("id") == ownerId || m.str("username") == ownerId)),
             )
         }
         return JamSession(

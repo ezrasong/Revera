@@ -60,6 +60,10 @@ interface Host {
      */
     suspend fun spotify(extensionId: String, call: SpotifyCall): String = throw UnsupportedOperationException("this app has no Spotify account for extensions")
 
+    /** Pure, bounded lyrics format conversion. No network or account access. */
+    val supportsLyricsCodecs: Boolean get() = false
+    fun lyricsCodec(operation: String, input: String): String = throw UnsupportedOperationException("lyrics codecs unavailable")
+
     /** Whether the raw GraphQL operation [name] changes something. Unknown to the host: it does. */
     fun spotifyMutation(name: String): Boolean = true
 
@@ -130,12 +134,15 @@ data class AuthRequest(val url: String, val callback: String, val hidden: Boolea
     fun checked(): AuthRequest {
         val start = runCatching { URI(url) }.getOrNull() ?: throw IllegalArgumentException("auth.open: not a URL: $url")
         require(start.scheme == "https" && !start.host.isNullOrEmpty()) { "auth.open: the url must be https" }
+        require(!SafeNet.isPrivateHost(start.host)) { "auth.open: ${start.host} is a local address" }
         require(!RawRequest.isSpotifyHost(start.host.lowercase())) { "auth.open: not on a Spotify address" }
         val end = runCatching { URI(callback) }.getOrNull() ?: throw IllegalArgumentException("auth.open: not a URL: $callback")
         val scheme = end.scheme?.lowercase() ?: throw IllegalArgumentException("auth.open: the callback needs a scheme")
         require(scheme !in UNSAFE_SCHEMES) { "auth.open: a $scheme: callback is not allowed" }
-        if (scheme == "https") require(!end.host.isNullOrEmpty() && !RawRequest.isSpotifyHost(end.host.lowercase())) { "auth.open: the callback must name a host that is not Spotify's" }
-        else require(scheme.matches(Regex("[a-z][a-z0-9+.-]{1,40}"))) { "auth.open: the callback is https or a custom scheme (myextension://done)" }
+        if (scheme == "https") {
+            require(!end.host.isNullOrEmpty() && !RawRequest.isSpotifyHost(end.host.lowercase())) { "auth.open: the callback must name a host that is not Spotify's" }
+            require(!SafeNet.isPrivateHost(end.host)) { "auth.open: callback cannot be a local address" }
+        } else require(CUSTOM_SCHEME.matches(scheme)) { "auth.open: the callback is https or a custom scheme (myextension://done)" }
         require(url.length <= 8_192 && callback.length <= 1_024) { "auth.open: address too long" }
         return this
     }
@@ -150,6 +157,7 @@ data class AuthRequest(val url: String, val callback: String, val hidden: Boolea
         /** A sign-in that has not reached its callback by then ends with the error "timeout". */
         const val TIMEOUT_MS = 180_000L
         private val UNSAFE_SCHEMES = setOf("http", "javascript", "data", "file", "content", "intent", "about", "blob", "filesystem", "ws", "wss")
+        private val CUSTOM_SCHEME = Regex("[a-z][a-z0-9+.-]{1,40}")
     }
 }
 
@@ -172,7 +180,7 @@ data class HttpResponse(val status: Int, val headers: Map<String, String>, val b
 
 /**
  * Plain HTTP for extensions (OkHttp): no cookies, no cache, no redirect followed (the script sees
- * the 3xx), a size cap, and never a connection to a local address: the names are resolved and
+ * the 3xx), a size cap, and the host's local-address permission: the names are resolved and
  * checked by [SafeNet.SafeDns] when the connection is made, IP literals by an interceptor.
  */
 object BasicHttp {
@@ -205,7 +213,9 @@ object BasicHttp {
             .build()
             .newCall(okhttp3.Request.Builder().url(url).headers(headers.build()).method(method, body).build())
         call.execute().use { r ->
-            val out = ByteArrayOutputStream()
+            val hint = r.body.contentLength()
+            val initial = if (hint in 1L..MAX_BODY.toLong()) hint.toInt() else 8 * 1024
+            val out = ByteArrayOutputStream(initial)
             r.body.source().let { src ->
                 val buf = ByteArray(16 * 1024)
                 while (true) {

@@ -11,6 +11,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.util.concurrent.ConcurrentHashMap
@@ -72,7 +73,7 @@ class ControlLatencyTest {
     private suspend fun playing(positionMs: Long = 10_000) {
         host.post("""{"type":"ready"}""")
         time.waitFor("page ready", 1_000) { bridge.ready.value }
-        host.post("""{"type":"state","state":{"track":${track("A")},"contextUri":"spotify:playlist:C","next":${track("B")},"isPaused":false,"isBuffering":false,"positionMs":$positionMs,"timestamp":${time.now()},"restrictions":{}}}""")
+        host.post("""{"type":"state","state":{"track":${track("A")},"contextUri":"spotify:playlist:C","previous":${track("P")},"next":${track("B")},"isPaused":false,"isBuffering":false,"positionMs":$positionMs,"timestamp":${time.now()},"restrictions":{}}}""")
         time.waitFor("song state", 1_000) { player.state.value?.item?.uri == "spotify:track:A" }
         time.waitFor("media state", 2_000) { host.calls.any { it.first == "media.state" } }
         delay(20)
@@ -92,15 +93,18 @@ class ControlLatencyTest {
         host.release("media.ramp")
     }
 
-    @Test fun `next is sent after its fade hold while the fade answer is still pending`() = time.test {
-        host.block("media.fade")
+    @Test fun `non-crossfade next awaits ramp reply with timeout bound and sends command`() = time.test {
+        host.block("media.ramp")
         playing()
         val skipping = async { player.next() }
-        delay(SpotifyPlayer.SKIP_HOLD_MS + 20)
-        assertEquals(1, called("media.fade"))
-        assertEquals(1, called("player.next"), "next waited for the fade answer: ${host.calls.map { it.first }}")
+        delay(SpotifyPlayer.QUICK_SKIP_FADE_MS)
+        assertEquals(1, called("media.ramp"))
+        assertEquals(0, called("media.rise"))
+        assertEquals(0, called("player.next"), "next should wait for ramp completion while within timeout")
+        delay(SpotifyPlayer.QUICK_SKIP_TAIL_MS + SpotifyPlayer.QUICK_SKIP_AWAIT_GRACE_MS + 20)
+        assertEquals(1, called("player.next"), "next should proceed after await timeout: ${host.calls.map { it.first }}")
         skipping.await()
-        host.release("media.fade")
+        host.release("media.ramp")
     }
 
     @Test fun `next during a crossfade is sent after its hold while the ramp answer is still pending`() = time.test {
@@ -119,14 +123,35 @@ class ControlLatencyTest {
         host.release("media.ramp")
     }
 
-    @Test fun `next keeps its fade hold when the page answers immediately`() = time.test {
+    @Test fun `non-crossfade next sends command after ramp completes then restores level on track change`() = time.test {
         playing()
         val skipping = async { player.next() }
-        delay(SpotifyPlayer.SKIP_HOLD_MS - 20)
-        assertEquals(0, called("player.next"))
-        delay(40)
-        assertEquals(1, called("player.next"))
         skipping.await()
+        assertEquals(1, called("media.ramp"))
+        assertEquals(1, called("player.next"))
+        host.post("""{"type":"state","state":{"track":${track("B")},"contextUri":"spotify:playlist:C","next":null,"isPaused":false,"isBuffering":true,"positionMs":0,"timestamp":${time.now()},"restrictions":{}}}""")
+        time.waitFor("level restored on track change", 1_000) { called("media.volume") == 1 }
+        assertEquals(0, called("media.rise"))
+    }
+
+    @Test fun `non-crossfade next in first 1_5s waits for track change before restoring level`() = time.test {
+        playing(positionMs = 500)
+        player.next()
+        delay(SpotifyPlayer.QUICK_SKIP_RESTORE_DELAY_MS + 40)
+        assertEquals(0, called("media.volume"), "volume must not restore while still on track A")
+        host.post("""{"type":"state","state":{"track":${track("B")},"contextUri":"spotify:playlist:C","next":null,"isPaused":false,"isBuffering":true,"positionMs":0,"timestamp":${time.now()},"restrictions":{}}}""")
+        time.waitFor("level restored on track B", 1_000) { called("media.volume") == 1 }
+    }
+
+    @Test fun `non-crossfade skip during active fade restores level`() = time.test {
+        player.crossfadeSeconds = 6
+        playing(positionMs = 195_000)
+        time.waitFor("crossfade", 2_000) { called("media.fade") == 1 }
+        player.next() // arms fadeBack while crossfading
+        player.next() // second skip with crossfading == false
+        host.post("""{"type":"state","state":{"track":${track("B")},"contextUri":"spotify:playlist:C","next":null,"isPaused":false,"isBuffering":true,"positionMs":0,"timestamp":${time.now()},"restrictions":{}}}""")
+        time.waitFor("level restored", 1_000) { called("media.volume") >= 1 }
+        assertEquals(2, called("player.next"))
     }
 
     @Test fun `pause keeps its fade when the page answers immediately`() = time.test {
@@ -151,14 +176,58 @@ class ControlLatencyTest {
         assertEquals(true, player.outputPausedForHandoff())
     }
 
-    @Test fun `fallback rise keeps its grace after the next song is reported`() = time.test {
-        playing()
+    @Test fun `fallback rise keeps its grace after crossfade next song is reported`() = time.test {
+        player.crossfadeSeconds = 6
+        playing(positionMs = 195_000)
+        time.waitFor("crossfade", 2_000) { called("media.fade") == 1 }
         player.next()
+        val riseBefore = called("media.rise")
         host.post("""{"type":"state","state":{"track":${track("B")},"contextUri":"spotify:playlist:C","next":null,"isPaused":false,"isBuffering":false,"positionMs":0,"timestamp":${time.now()},"restrictions":{}}}""")
         time.waitFor("next song", 1_000) { player.state.value?.item?.uri == "spotify:track:B" }
         delay(SpotifyPlayer.SWITCH_GRACE_MS - 20)
-        assertEquals(0, called("media.rise"))
+        assertEquals(riseBefore, called("media.rise"))
         delay(40)
-        assertEquals(1, called("media.rise"))
+        assertEquals(riseBefore + 1, called("media.rise"))
+    }
+
+    @Test fun remoteNextAndPreviousNeverFadeOrReplayLocally() = time.test {
+        playing()
+        player.remoteControl = true
+        player.next()
+        player.previous()
+        delay(18_000)
+        assertEquals(1, called("player.next"))
+        assertEquals(1, called("player.previous"))
+        assertEquals(0, called("media.ramp"))
+        assertEquals(0, called("player.play"))
+        assertEquals(0, called("player.seek"))
+    }
+
+    @Test fun bothSkipDirectionsBoundTheWaitForAHungRampTo60ms() = time.test {
+        playing()
+        host.block("media.ramp")
+        val before = time.now()
+        player.next()
+        assertTrue(time.now() - before <= 60L)
+        val next = time.now()
+        player.previous()
+        assertTrue(time.now() - next <= 60L)
+        host.release("media.ramp")
+    }
+
+    @Test fun lostPreviousUsesTheKnownPredecessorOnce() = time.test {
+        playing(positionMs = 200)
+        player.previous()
+        delay(SpotifyPlayer.NEXT_LOST_MS + 100)
+        assertEquals(1, called("player.previous"))
+        assertTrue(host.calls.single { it.first == "player.play" }.second.contains("spotify:track:P"))
+    }
+
+    @Test fun remoteTakeoverCancelsPendingPreviousRetry() = time.test {
+        playing(positionMs = 200)
+        player.previous()
+        player.remoteControl = true
+        delay(SpotifyPlayer.NEXT_LOST_MS + 100)
+        assertEquals(0, called("player.play"))
     }
 }

@@ -236,8 +236,8 @@ private fun ExpandedTabs(
     // (recorded below); without it, the plain lifted pill carries the whole motion.
     val page = LocalImmersiveBackdrop.current
     val glassPill = page != null
-    val barGlass = rememberLayerBackdrop()
-    val tabRow = rememberLayerBackdrop()
+    val barGlass = if (glassPill) rememberLayerBackdrop() else null
+    val tabRow = if (glassPill) rememberLayerBackdrop() else null
 
     var rowSize by remember { mutableStateOf(IntSize.Zero) }
     var lastHapticTab by remember { mutableIntStateOf(selectedTabIndex) }
@@ -297,8 +297,9 @@ private fun ExpandedTabs(
     // Unclipped: the lifted pill stands past the bar's edges, so it is drawn
     // here, over the bar, rather than inside the bar's clip.
     Box(modifier = modifier) {
-        // The bar's glass is exported for the lens to refract.
-        CompositionLocalProvider(LocalGlassExport provides if (glassPill) barGlass else null) {
+        // The bar's glass is exported only while the lifted selection pill needs it.
+        val exportGlass = glassPill && barGlass != null && tabRow != null && !pill.isFlat
+        CompositionLocalProvider(LocalGlassExport provides if (exportGlass) barGlass else null) {
         Box(
             modifier = Modifier
                 .background(colors.backgroundColor, shapes.tabBarShape)
@@ -325,7 +326,7 @@ private fun ExpandedTabs(
                 modifier = Modifier
                     .fillMaxWidth()
                     .onSizeChanged { rowSize = it }
-                    .then(if (glassPill) Modifier.layerBackdrop(tabRow) else Modifier)
+                    .then(if (exportGlass) Modifier.layerBackdrop(tabRow) else Modifier)
                     // Keyed on whether a pill tab is selected too: the bar can be (re)composed with
                     // Search selected (it has no pill), and a handler that returned then would stay
                     // dead after the user came back to Home or Library.
@@ -411,7 +412,7 @@ private fun ExpandedTabs(
                     center = { pillCenterInRow(pill.position) + Offset(padLeftPx, padTopPx) },
                     size = { pill.liveSize(restSize, liftedSize) },
                 )
-            if (page != null) {
+            if (page != null && barGlass != null && tabRow != null) {
                 GlassSelectionPill(
                     motion = pill,
                     fillColor = colors.indicatorColor,

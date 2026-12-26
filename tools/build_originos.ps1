@@ -90,7 +90,7 @@ try {
         & $signer verify --verbose --print-certs $source
         if ($LASTEXITCODE -ne 0) { throw "Signature verification failed for $profile." }
 
-        $name = if ($profile -eq 'spotify') { 'Spotify-ReVanced-arm64.apk' } else { "Revera-$profile-arm64.apk" }
+        $name = if ($profile -eq 'spotify') { 'Spotify-OriginOS-arm64.apk' } else { "Revera-$profile-arm64.apk" }
         $apk = Join-Path $output $name
         Copy-Item -LiteralPath $source -Destination $apk
         $hash = (Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash.ToLowerInvariant()

@@ -11,7 +11,7 @@ Install JDK 17 and 21, Android SDK Platform 37.0, Android Build Tools 37.0.0, an
 | `revera` | `app.revera.dev` | Standard Revera package |
 | `apple` | `com.apple.android.music` | OriginPlayer recognition candidate for global ROMs |
 | `luna` | `com.luna.music` | OriginPlayer recognition candidate for ROMs that whitelist Luna |
-| `spotify` | `com.spotify.music` | Spotify ReVanced test build for probing Spotify package recognition |
+| `spotify` | `com.spotify.music` | Personal Revera build with the Spotify launcher label and package recognition |
 
 The compatibility profiles default to ARM64. For a standard build, explicitly pass `-Pabis=arm64-v8a` for one ARM64 APK. Debug builds append `.debug`, which excludes them from the package recognition test. The app's production package for the standard profile stays `app.revera.dev`.
 
@@ -25,7 +25,7 @@ On Windows, the build script assembles each requested release, checks the packag
 .\tools\build_originos.ps1 -Identity spotify
 ```
 
-The Spotify profile can load a local Android resource overlay from `base/app/src/spotifyPersonal/res`. Place the launcher's `ic_launcher_foreground`, `ic_launcher_background`, and `ic_launcher_monochrome` drawables under its `drawable/` directory. This keeps personal artwork outside Git.
+The Spotify profile is an unofficial Revera build. The account picker uses the Spotify full logo in both layouts. The Spotify profile can load a local Android resource overlay from `base/app/src/spotifyPersonal/res`. Place the launcher's `ic_launcher_foreground`, `ic_launcher_background`, and `ic_launcher_monochrome` drawables under its `drawable/` directory. This keeps personal artwork outside Git.
 
 On macOS or Linux, build and verify one profile at a time from `base/`. Copy its APK before building the next profile because the output filename is shared.
 
@@ -67,7 +67,7 @@ $serial = Read-Host 'ADB device serial'
 
 ### In-app updates from the PC
 
-On a Spotify build with the private feed configured, open **Settings → About → Check for updates** and choose **Update**. Android asks for confirmation and may ask you to allow installs from Spotify ReVanced once. The PC must be online and reachable from the phone on the private network.
+On a Spotify build with the private feed configured, open **Settings → About → Check for updates** and choose **Update**. Android asks for confirmation and may ask you to allow installs from Spotify once. The PC must be online and reachable from the phone on the private network.
 
 Publish a new build from Windows with the same signing key used for the app on the phone. The script chooses a higher Android version code when you omit it.
 
@@ -86,11 +86,11 @@ ROM allowlists can differ by region and update. Origin Ghost Player documents Ap
 
 ## Playback and SpotX research
 
-SpotX patches installed desktop files, principally the `Apps/xpui.spa` archive, using client-version-specific patterns. Its installer validates the desktop version and archive entries. Separate JavaScript helpers and patch sets handle feature switches, ads, UI sections, and telemetry. The ARM64 Android app hosts the live Spotify Web Player, discovers its services at runtime, and uses a WebView message bridge. Versioned desktop archive patterns and telemetry rules would have different failure modes against the live web app. The fork uses a document generation on bridge messages and keeps existing client compatibility hooks in their original layer. [SpotX source at f9ff470](https://github.com/SpotX-Official/SpotX/tree/f9ff470bf897d8372394a613599c73ca32fb4bd8)
+SpotX patches installed desktop files, principally the `Apps/xpui.spa` archive, using client-version-specific patterns. Its installer validates the desktop version and archive entries. Separate JavaScript helpers and patch sets handle feature switches, ads, UI sections, and telemetry. The ARM64 Android app hosts the live Spotify Web Player, discovers its services at runtime, and uses a WebView message bridge. Versioned desktop archive patterns and telemetry rules would have different failure modes against the live web app. The fork uses a document generation on bridge messages and keeps existing client compatibility hooks in their original layer. [SpotX desktop patches at a583e60](https://github.com/SpotX-Official/SpotX/blob/a583e609ef2daf7702663538082043aa66a6b537/patches/patches.json)
 
 The playback audit covered page readiness, renderer recreation, session refresh and 401/403/429 responses, Widevine probing, default-network changes, native transport, and extension handoff. A new page report used to replenish the timestamp that governed the buffering timeout. Recovery also reset its own retry counter after reloading, and queue restoration could compare against the cached old queue. The recovery budget now lives across those reports and page reloads. Audio-element progress establishes recovery. Requests are less likely to compete after a skip or reload, and an exhausted request clears its loading state. Renderer replacement, sign-in, native audio, Connect, and external source ownership continue to use their existing paths.
 
-An ad's end uses the same deferred-pick path whether observed through an event or a state read. The local watchdog leaves active ads alone and no longer uses the optional Connect ad setting to pre-skip songs or force an early WebView reload. The existing configurable Connect behavior stays in its own module. Spotify authentication, DRM, entitlements, and playback reporting continue through the provider. YouTube Music uses the shared page interface and now distinguishes a local timeout from cancellation of an obsolete request.
+An ad's end uses the same deferred-pick path whether observed through an event or a state read. The local watchdog leaves active ads alone and no longer uses the optional Connect ad setting to pre-skip songs or force an early WebView reload. When the local media clock stops for 20 seconds during a break, the page can recover once in two minutes. A missing clock gets 75 seconds. Native recovery starts with the first ad event and stops on device change. The existing configurable Connect behavior stays in its own module. Spotify authentication, DRM, entitlements, and playback reporting continue through the provider. YouTube Music uses the shared page interface and now distinguishes a local timeout from cancellation of an obsolete request.
 
 Settings → App → Playback diagnostics exports a report from a fixed set of state labels, timings, and counters. The playback report contains no account identifiers, raw application logs, authentication material, track metadata, or URLs.
 

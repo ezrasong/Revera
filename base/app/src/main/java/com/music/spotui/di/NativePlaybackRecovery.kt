@@ -17,6 +17,10 @@ internal class NativePlaybackRecovery(private val scope: CoroutineScope) {
         return newRequest().also { request = it }
     }
 
+    @Synchronized fun invalidate() {
+        if (request != null) playRequested()
+    }
+
     @Synchronized fun pauseRequested() {
         request?.cancel()
         request = null

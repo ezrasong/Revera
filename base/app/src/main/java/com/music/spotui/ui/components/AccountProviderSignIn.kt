@@ -1,7 +1,9 @@
 package com.music.spotui.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,6 +35,22 @@ import app.myspoti.ytmusic.Ytm
 import app.myspoti.engine.R
 import com.music.spotui.di.YtmRuntime
 
+/** Keep Spotify's mark legible on the selected pill and on custom light and dark themes. */
+@Composable
+internal fun SpotifyLogo(background: Color, compact: Boolean = false) {
+    val width = if (compact) 76.dp else 96.dp
+    Icon(
+        painter = androidx.compose.ui.res.painterResource(R.drawable.spotify_full_logo),
+        contentDescription = accountProviderLabel(AccountProviders.SPOTIFY),
+        modifier = Modifier.size(width, width * (225.25f / 823.46f)),
+        tint = when {
+            background.luminance() > 0.179f -> Color.Black
+            background == Color.Black -> Color.Unspecified
+            else -> Color.White
+        },
+    )
+}
+
 /** The name of an account provider, as the service writes it (never translated), or "None". */
 @Composable
 fun accountProviderLabel(id: String): String = when (id) {
@@ -48,7 +66,7 @@ fun accountProviderLabel(id: String): String = when (id) {
  * Shared by both looks' settings.
  */
 @Composable
-fun YtmSignInDialog(onDismiss: () -> Unit) {
+fun YtmSignInDialog(onSignedIn: () -> Unit = {}, onDismiss: () -> Unit) {
     val webView = remember { mutableStateOf<WebView?>(null) }
     Dialog(onDismissRequest = {
         val web = webView.value
@@ -66,6 +84,7 @@ fun YtmSignInDialog(onDismiss: () -> Unit) {
                 factory = { ctx ->
                     YtmRuntime.host.signInView(ctx, Ytm.SIGN_IN_URL, finished = Ytm::signInDone, signedIn = Ytm::signedIn) { ok ->
                         YtmRuntime.signInFinished(ok)
+                        if (ok) onSignedIn()
                         onDismiss()
                     }.also { webView.value = it }
                 },
