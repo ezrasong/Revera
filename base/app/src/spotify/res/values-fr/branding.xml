@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_log_copy">Copier le logcat de Spotify</string>
+    <string name="app_name">Spotify</string>
+    <string name="background_playback_samsung">Samsung peut encore mettre Spotify en veille écran éteint. Ajoutez-le aux « Applications jamais en veille » : Réglages &gt; Batterie &gt; Limites d\'utilisation en arrière-plan.</string>
+    <string name="data_saver_summary">En données mobiles, Spotify n\'utilise aucune donnée : seuls les sons téléchargés et les fichiers locaux sont lus</string>
+    <string name="downloads_source">Depuis votre extension de source de téléchargement, vérifié avec l\'enregistrement original. Gardé dans Spotify uniquement.</string>
+    <string name="language_auto_detail">La langue du téléphone quand Spotify l\'a (allemand, anglais, chinois, espagnol, français, grec, italien, polonais, portugais, russe), sinon l\'anglais</string>
+    <string name="settings_keep_playing_detail">Désactivé : fermer Spotify depuis les apps récentes arrête la musique</string>
+    <string name="settings_release_notify_detail">Une notification quand un artiste que tu suis sort quelque chose, vérifié toutes les quelques heures pendant que Spotify tourne</string>
+    <string name="settings_system_font_detail">Affiche le texte de l\'app avec la police de ton téléphone au lieu de celle de Spotify</string>
+    <string name="setup_intro_title">Comment marche Spotify</string>
+    <string name="setup_quality_subtitle">Choisissez comment Spotify lit et enregistre votre musique. Vous pourrez le changer plus tard dans les Réglages.</string>
+    <string name="setup_title">Configurer Spotify</string>
+    <string name="source_pick_active">Choix temporaire pour cette session : %1$s est demandée en premier, jusqu\'au redémarrage de Spotify.</string>
+    <string name="source_pick_detail">Joue ce titre et les suivants depuis la source choisie, jusqu\'au redémarrage de Spotify. Ton ordre dans les Paramètres reste inchangé.</string>
+    <string name="source_pick_temporary">Temporaire : en premier jusqu\'au redémarrage de Spotify</string>
+    <string name="update_needs_permission">Pour mettre à jour, autorisez Spotify à installer des applications, puis revenez ici.</string>
+</resources>

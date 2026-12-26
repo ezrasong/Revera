@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_log_copy">Copiar logcat do Spotify</string>
+    <string name="app_name">Spotify</string>
+    <string name="data_saver_summary">Em dados móveis, o Spotify não usa dados: só tocam as músicas transferidas e os Ficheiros locais</string>
+    <string name="downloads_source">FLAC sem perdas, verificado com a gravação original. Guardado apenas no Spotify.</string>
+    <string name="language_auto_detail">O idioma do teu telemóvel quando o Spotify o tem (alemão, chinês, espanhol, francês, grego, inglês, italiano, polaco, português, russo); caso contrário, inglês</string>
+    <string name="settings_keep_playing_detail">Desativado: fechar o Spotify nas apps recentes para a música</string>
+    <string name="settings_release_notify_detail">Uma notificação quando um artista que segues lança algo, verificado a cada poucas horas enquanto o Spotify está aberto</string>
+    <string name="settings_system_font_detail">Mostra o texto da app com o tipo de letra do telemóvel em vez do do Spotify</string>
+    <string name="setup_intro_title">Como o Spotify funciona</string>
+    <string name="setup_quality_subtitle">Escolhe como o Spotify reproduz e guarda a tua música. Podes alterar mais tarde nas Definições.</string>
+    <string name="setup_title">Configurar o Spotify</string>
+    <string name="update_needs_permission">Para atualizar, permite que o Spotify instale aplicações e depois volta aqui.</string>
+</resources>

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_log_copy">Αντιγραφή logcat του Spotify</string>
+    <string name="app_name">Spotify</string>
+    <string name="background_playback_samsung">Η Samsung μπορεί και πάλι να βάλει το Spotify σε αναστολή με την οθόνη σβηστή. Πρόσθεσέ το στις «Εφαρμογές που δεν μπαίνουν ποτέ σε αναστολή»: Ρυθμίσεις &gt; Μπαταρία &gt; Όρια χρήσης στο παρασκήνιο.</string>
+    <string name="data_saver_summary">Με δεδομένα κινητής, το Spotify δεν χρησιμοποιεί δεδομένα: παίζουν μόνο τα ληφθέντα τραγούδια και τα Τοπικά αρχεία</string>
+    <string name="downloads_source">Lossless FLAC, ελεγμένο με την αρχική ηχογράφηση. Μένει αποθηκευμένο μόνο μέσα στο Spotify.</string>
+    <string name="language_auto_detail">Η γλώσσα του τηλεφώνου σου, όταν το Spotify τη διαθέτει (αγγλικά, γαλλικά, γερμανικά, ελληνικά, ισπανικά, ιταλικά, κινεζικά, πολωνικά, πορτογαλικά, ρωσικά), αλλιώς αγγλικά</string>
+    <string name="settings_keep_playing_detail">Απενεργοποιημένο: το κλείσιμο του Spotify από τις πρόσφατες εφαρμογές σταματά τη μουσική</string>
+    <string name="settings_release_notify_detail">Μια ειδοποίηση όταν ένας καλλιτέχνης που ακολουθείς κυκλοφορεί κάτι, με έλεγχο κάθε λίγες ώρες όσο τρέχει το Spotify</string>
+    <string name="settings_system_font_detail">Εμφανίζει το κείμενο της εφαρμογής με τη γραμματοσειρά του τηλεφώνου σου αντί για αυτή του Spotify</string>
+    <string name="setup_intro_title">Πώς δουλεύει το Spotify</string>
+    <string name="setup_quality_subtitle">Επίλεξε πώς παίζει και αποθηκεύει το Spotify τη μουσική σου. Μπορείς να την αλλάξεις αργότερα στις Ρυθμίσεις.</string>
+    <string name="setup_title">Ρύθμιση του Spotify</string>
+    <string name="source_pick_active">Προσωρινή επιλογή για αυτή τη συνεδρία: η πηγή %1$s ερωτάται πρώτη, μέχρι να γίνει επανεκκίνηση του Spotify.</string>
+    <string name="source_pick_detail">Παίζει αυτό το τραγούδι και τα επόμενα από την πηγή που επιλέγετε, μέχρι να γίνει επανεκκίνηση του Spotify. Η σειρά σας στις Ρυθμίσεις παραμένει ως έχει.</string>
+    <string name="source_pick_temporary">Προσωρινά: πρώτη μέχρι να γίνει επανεκκίνηση του Spotify</string>
+    <string name="update_needs_permission">Για να ενημερωθείς, επίτρεψε στο Spotify να εγκαθιστά εφαρμογές και μετά επέστρεψε εδώ.</string>
+</resources>

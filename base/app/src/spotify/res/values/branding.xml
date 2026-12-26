@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_log_copy">Copy Spotify logcat</string>
+    <string name="app_name">Spotify</string>
+    <string name="background_playback_samsung">Samsung can still put Spotify to sleep with the screen off. Add it to Never sleeping apps: Settings &gt; Battery &gt; Background usage limits.</string>
+    <string name="data_saver_summary">On mobile data, Spotify uses no data: only downloaded songs and Local Files play</string>
+    <string name="downloads_source">From your download-source extension, checked against the original recording. Kept inside Spotify only.</string>
+    <string name="lan_sonos_consent">To sign in to %1$s, approve the permission Spotify requests for its desktop app or close the page. This app reads only the final address.</string>
+    <string name="lan_sonos_refused">%1$s needs a Spotify login. Open it once with the official Spotify app, then try again.</string>
+    <string name="language_auto_detail">Your phone\'s language when Spotify has it (English, Chinese, French, German, Greek, Italian, Polish, Portuguese, Russian, Spanish), English otherwise</string>
+    <string name="language_partial_note">Some languages only translate Spotify’s own labels. Other text stays in English.</string>
+    <string name="licences_refused_old_widevine">Playback paused because this phone’s Widevine %1$s is too old for Spotify’s web player. An audio-source extension can still play songs.</string>
+    <string name="myspoti_shuffle_imposed">Spotify controls shuffle for this list, so local shuffle is off.</string>
+    <string name="myspoti_shuffle_title">Local shuffle</string>
+    <string name="nerd_section_exo">Local player (ExoPlayer)</string>
+    <string name="recap_private_note">Includes streams, downloads and local files played here. These counts stay on this phone.</string>
+    <string name="settings_automix_intro_text">AutoMix blends songs from extensions, downloads and local files. Tracks from Spotify’s web player fade between songs.\n\nThe app analyses each track once for beats, bars and key. It analyses streams on Wi-Fi or, if allowed, mobile data. Tracks that are still being analysed fade instead.</string>
+    <string name="settings_keep_playing_detail">When off, closing Spotify from the recent apps stops the music</string>
+    <string name="settings_release_notify_detail">A notification when an artist you follow releases something, checked every few hours while Spotify runs</string>
+    <string name="settings_system_font_detail">Shows the app\'s text in your phone\'s font instead of Spotify\'s own</string>
+    <string name="setup_account_spotify_next">You’ll sign in on Spotify’s own page. This app never sees your password.</string>
+    <string name="setup_ext_download_detail">Community extensions can add downloads and other audio sources. Downloaded songs stay encrypted in this app.</string>
+    <string name="setup_ext_subtitle">You can play Spotify right away. Community extensions add optional features.</string>
+    <string name="setup_ext_where">Find community extensions from GitHub, GitLab and Codeberg in Settings under Extensions.</string>
+    <string name="setup_intro_title">How Spotify works</string>
+    <string name="setup_quality_subtitle">Choose how Spotify plays and saves your music. You can change it later in Settings.</string>
+    <string name="setup_title">Set up Spotify</string>
+    <string name="source_pick_active">Temporary choice for this session: %1$s is asked first, until Spotify restarts.</string>
+    <string name="source_pick_detail">Plays this song and the next ones from the source you pick, until Spotify restarts. Your order in Settings stays as it is.</string>
+    <string name="source_pick_temporary">Temporary: first until Spotify restarts</string>
+    <string name="stats_spotify_note">Spotify ranks what you played across all devices. This app counts listening minutes on this phone separately.</string>
+    <string name="update_needs_permission">To update, allow Spotify to install apps, then come back here.</string>
+    <string name="welcome_privacy">Sign in on Spotify’s own page. This app never sees your password.</string>
+</resources>

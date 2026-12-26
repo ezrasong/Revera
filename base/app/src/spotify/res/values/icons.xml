@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <drawable name="ic_launcher_background">#000000</drawable>
+    <!-- Themed icons use the alpha mask. Keep previously selected launcher aliases consistent on upgrade. -->
+    <item type="drawable" name="ic_launcher_monochrome">@drawable/ic_launcher_foreground</item>
+    <item type="drawable" name="ic_launcher_foreground_blue">@drawable/ic_launcher_foreground</item>
+    <item type="drawable" name="ic_launcher_foreground_orange">@drawable/ic_launcher_foreground</item>
+    <item type="drawable" name="ic_launcher_foreground_pink">@drawable/ic_launcher_foreground</item>
+    <item type="drawable" name="ic_launcher_foreground_purple">@drawable/ic_launcher_foreground</item>
+</resources>

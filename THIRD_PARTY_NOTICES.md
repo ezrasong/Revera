@@ -221,4 +221,4 @@ and LibriVox audiobook matching.
 
 ## Spotify
 
-Spotify and its logo are trademarks of Spotify AB. The account selector uses the [Spotify full logo](https://developer.spotify.com/images/guidelines/design/2024-spotify-full-logo.zip) converted to Android vector format. See the [Spotify branding guidelines](https://developer.spotify.com/documentation/design). Revera is an independent client.
+Spotify and its logo are trademarks of Spotify AB. The account selector uses the [Spotify full logo](https://developer.spotify.com/images/guidelines/design/2024-spotify-full-logo.zip) converted to Android vector format. The personal Spotify profile uses the [Spotify icon](https://developer.spotify.com/images/guidelines/design/2024-spotify-logo-icon.zip) from Primary_Logo_Green_RGB.svg. See the [Spotify branding guidelines](https://developer.spotify.com/documentation/design). Revera is an independent client.

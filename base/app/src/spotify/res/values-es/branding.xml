@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_log_copy">Copiar logcat de Spotify</string>
+    <string name="app_name">Spotify</string>
+    <string name="background_playback_samsung">Samsung aún puede suspender Spotify con la pantalla apagada. Añádela a «Apps que nunca se suspenden»: Ajustes &gt; Batería &gt; Límites de uso en segundo plano.</string>
+    <string name="data_saver_summary">En datos móviles, Spotify no usa datos: solo se reproducen las canciones descargadas y los archivos locales</string>
+    <string name="downloads_source">FLAC sin pérdida, verificado con la grabación original. Se guarda solo dentro de Spotify.</string>
+    <string name="language_auto_detail">El idioma de tu teléfono si Spotify lo tiene (alemán, chino, español, francés, griego, inglés, italiano, polaco, portugués, ruso); si no, inglés</string>
+    <string name="settings_keep_playing_detail">Desactivado: cerrar Spotify desde las apps recientes detiene la música</string>
+    <string name="settings_release_notify_detail">Una notificación cuando un artista que sigues publica algo, comprobado cada pocas horas mientras Spotify está abierto</string>
+    <string name="settings_system_font_detail">Muestra el texto de la app con la fuente de tu teléfono en lugar de la de Spotify</string>
+    <string name="setup_intro_title">Cómo funciona Spotify</string>
+    <string name="setup_quality_subtitle">Elige cómo Spotify reproduce y guarda tu música. Podrás cambiarlo más tarde en Ajustes.</string>
+    <string name="setup_title">Configura Spotify</string>
+    <string name="source_pick_active">Elección temporal para esta sesión: se consulta %1$s primero, hasta que Spotify se reinicie.</string>
+    <string name="source_pick_detail">Reproduce esta canción y las siguientes desde la fuente que elijas, hasta que Spotify se reinicie. Tu orden en Ajustes se mantiene como está.</string>
+    <string name="source_pick_temporary">Temporal: primera hasta que Spotify se reinicie</string>
+    <string name="update_needs_permission">Para actualizar, permite que Spotify instale apps y vuelve aquí.</string>
+</resources>

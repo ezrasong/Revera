@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_log_copy">复制 Spotify 日志</string>
+    <string name="app_name">Spotify</string>
+    <string name="background_playback_samsung">息屏后，三星系统仍可能让 Spotify 进入休眠。请将其加入“永不休眠的应用”：设置 &gt; 电池 &gt; 后台使用限制。</string>
+    <string name="data_saver_summary">使用移动数据时，Spotify 不使用流量：只播放已下载的歌曲和本地文件</string>
+    <string name="downloads_source">无损 FLAC，已与原始录音核对。仅保存在 Spotify 内。</string>
+    <string name="language_auto_detail">若 Spotify 支持手机的语言则使用该语言（中文、德语、俄语、法语、希腊语、葡萄牙语、波兰语、西班牙语、意大利语、英语），否则使用英语</string>
+    <string name="settings_keep_playing_detail">关闭后，从最近任务中关闭 Spotify 会停止音乐</string>
+    <string name="settings_release_notify_detail">你关注的艺人发布新作品时发送通知，Spotify 运行时每隔几小时检查一次</string>
+    <string name="settings_system_font_detail">用手机的字体显示应用文字，而不是 Spotify 自带的字体</string>
+    <string name="setup_intro_title">Spotify 如何运作</string>
+    <string name="setup_quality_subtitle">选择 Spotify 播放和保存音乐的方式。之后可在“设置”中更改。</string>
+    <string name="setup_title">设置 Spotify</string>
+    <string name="source_pick_active">本次会话的临时选择：先查询 %1$s，直到 Spotify 重新启动。</string>
+    <string name="source_pick_detail">从你选择的来源播放这首歌曲和接下来的歌曲，直到 Spotify 重新启动。你在“设置”中的顺序保持不变。</string>
+    <string name="source_pick_temporary">临时：在 Spotify 重新启动前排在第一位</string>
+    <string name="update_needs_permission">要更新，请允许 Spotify 安装应用，然后回到这里。</string>
+</resources>

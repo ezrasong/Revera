@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_log_copy">Spotify-Logcat kopieren</string>
+    <string name="app_name">Spotify</string>
+    <string name="background_playback_samsung">Samsung kann Spotify bei ausgeschaltetem Bildschirm trotzdem in den Ruhezustand versetzen. Füge die App zu „Nie automatisch in den Ruhezustand versetzte Apps“ hinzu: Einstellungen &gt; Akku &gt; Limits für Hintergrundnutzung.</string>
+    <string name="data_saver_summary">Im mobilen Netz verbraucht Spotify keine Daten: Nur heruntergeladene Songs und lokale Dateien werden abgespielt</string>
+    <string name="downloads_source">Verlustfreies FLAC, gegen die Originalaufnahme geprüft. Bleibt nur in Spotify gespeichert.</string>
+    <string name="language_auto_detail">Die Sprache deines Handys, wenn Spotify sie hat (Chinesisch, Deutsch, Englisch, Französisch, Griechisch, Italienisch, Polnisch, Portugiesisch, Russisch, Spanisch), sonst Englisch</string>
+    <string name="settings_keep_playing_detail">Aus: Spotify in den letzten Apps schließen stoppt die Musik</string>
+    <string name="settings_release_notify_detail">Eine Benachrichtigung, wenn ein Künstler, dem du folgst, etwas veröffentlicht; alle paar Stunden geprüft, solange Spotify läuft</string>
+    <string name="settings_system_font_detail">Zeigt die Texte der App in der Schriftart deines Handys statt in der von Spotify</string>
+    <string name="setup_intro_title">So funktioniert Spotify</string>
+    <string name="setup_quality_subtitle">Wähle, wie Spotify deine Musik abspielt und speichert. Du kannst es später in den Einstellungen ändern.</string>
+    <string name="setup_title">Spotify einrichten</string>
+    <string name="source_pick_active">Vorübergehende Wahl für diese Sitzung: %1$s wird zuerst abgefragt, bis Spotify neu startet.</string>
+    <string name="source_pick_detail">Spielt diesen und die nächsten Titel von der gewählten Quelle, bis Spotify neu startet. Deine Reihenfolge in den Einstellungen bleibt unverändert.</string>
+    <string name="source_pick_temporary">Vorübergehend: zuerst, bis Spotify neu startet</string>
+    <string name="update_needs_permission">Erlaube Spotify, Apps zu installieren, um zu aktualisieren, und komm dann hierher zurück.</string>
+</resources>

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_log_copy">Copiar logcat do Spotify</string>
+    <string name="app_name">Spotify</string>
+    <string name="background_playback_samsung">A Samsung ainda pode colocar o Spotify em repouso com a tela apagada. Adicione-o aos Apps que nunca hibernam: Configurações &gt; Bateria &gt; Limites de uso em segundo plano.</string>
+    <string name="data_saver_summary">Em dados móveis, o Spotify não usa dados: só tocam as músicas baixadas e os Arquivos locais</string>
+    <string name="downloads_source">Da sua extensão de fonte de downloads, verificado com a gravação original. Mantido apenas dentro do Spotify.</string>
+    <string name="language_auto_detail">O idioma do seu celular, quando o Spotify o tiver (inglês, chinês, francês, alemão, grego, italiano, polonês, português, russo, espanhol), inglês nos demais casos</string>
+    <string name="settings_keep_playing_detail">Desativado: fechar o Spotify pelos apps recentes interrompe a música</string>
+    <string name="settings_release_notify_detail">Uma notificação quando um artista que você segue lança algo, verificado a cada poucas horas enquanto o Spotify está aberto</string>
+    <string name="settings_system_font_detail">Mostra o texto do app com a fonte do seu celular em vez da do Spotify</string>
+    <string name="setup_intro_title">Como o Spotify funciona</string>
+    <string name="setup_quality_subtitle">Escolha como o Spotify toca e salva sua música. Você pode mudar isso depois em Configurações.</string>
+    <string name="setup_title">Configurar o Spotify</string>
+    <string name="source_pick_active">Escolha temporária para esta sessão: %1$s é consultada primeiro, até o Spotify reiniciar.</string>
+    <string name="source_pick_detail">Toca esta música e as próximas a partir da fonte que você escolher, até o Spotify reiniciar. Sua ordem em Configurações continua como está.</string>
+    <string name="source_pick_temporary">Temporário: primeira até o Spotify reiniciar</string>
+    <string name="update_needs_permission">Para atualizar, permita que o Spotify instale apps e volte aqui.</string>
+</resources>

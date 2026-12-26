@@ -25,7 +25,7 @@ On Windows, the build script assembles each requested release, checks the packag
 .\tools\build_originos.ps1 -Identity spotify
 ```
 
-The Spotify profile is an unofficial Revera build. The account picker uses the Spotify full logo in both layouts. The Spotify profile can load a local Android resource overlay from `base/app/src/spotifyPersonal/res`. Place the launcher's `ic_launcher_foreground`, `ic_launcher_background`, and `ic_launcher_monochrome` drawables under its `drawable/` directory. This keeps personal artwork outside Git.
+The Spotify profile is an unofficial Revera build. Its release overlay in `base/app/src/spotify/res` supplies the Spotify icon and localized labels. All launcher aliases use the same mark, including after an upgrade. The account picker uses the Spotify full logo in both layouts. Project credits, support links and extension compatibility information still identify Revera.
 
 On macOS or Linux, build and verify one profile at a time from `base/`. Copy its APK before building the next profile because the output filename is shared.
 

@@ -115,8 +115,8 @@ android {
     }
 
     if (originOsIdentity == "spotify") {
-        // An optional launcher artwork overlay for the owner's locally signed Spotify build.
-        sourceSets.getByName("release").res.directories.add("src/spotifyPersonal/res")
+        // Keep the personal launcher and localized labels out of standard Revera builds.
+        sourceSets.getByName("release").res.directories.add("src/spotify/res")
     }
 
     // Release key from the CI secrets (env), else keystore/keystore.properties.

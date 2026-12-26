@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_log_copy">Copia logcat di Spotify</string>
+    <string name="app_name">Spotify</string>
+    <string name="background_playback_samsung">Samsung può ancora mettere Spotify in stop a schermo spento. Aggiungila a «App mai in stop»: Impostazioni &gt; Batteria &gt; Limiti di utilizzo in background.</string>
+    <string name="data_saver_summary">Con i dati mobili, Spotify non usa dati: si riproducono solo i brani scaricati e i File locali</string>
+    <string name="downloads_source">FLAC senza perdita, verificato con la registrazione originale. Conservato solo dentro Spotify.</string>
+    <string name="language_auto_detail">La lingua del telefono se Spotify la ha (cinese, francese, greco, inglese, italiano, polacco, portoghese, russo, spagnolo, tedesco), altrimenti l\'inglese</string>
+    <string name="settings_keep_playing_detail">Disattivato: chiudere Spotify dalle app recenti ferma la musica</string>
+    <string name="settings_release_notify_detail">Una notifica quando un artista che segui pubblica qualcosa, controllato ogni poche ore mentre Spotify è attivo</string>
+    <string name="settings_system_font_detail">Mostra il testo dell\'app con il carattere del telefono invece di quello di Spotify</string>
+    <string name="setup_intro_title">Come funziona Spotify</string>
+    <string name="setup_quality_subtitle">Scegli come Spotify riproduce e salva la tua musica. Potrai cambiarlo più tardi nelle Impostazioni.</string>
+    <string name="setup_title">Configura Spotify</string>
+    <string name="source_pick_active">Scelta temporanea per questa sessione: %1$s viene interrogata per prima, fino al riavvio di Spotify.</string>
+    <string name="source_pick_detail">Riproduce questo brano e i successivi dalla sorgente che scegli, fino al riavvio di Spotify. Il tuo ordine nelle Impostazioni resta com\'è.</string>
+    <string name="source_pick_temporary">Temporanea: per prima fino al riavvio di Spotify</string>
+    <string name="update_needs_permission">Per aggiornare, consenti a Spotify di installare app, poi torna qui.</string>
+</resources>

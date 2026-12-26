@@ -270,24 +270,26 @@ fun SupporterSheet(onDismiss: () -> Unit) {
                     }
                 }
 
-                Text(stringResource(R.string.supporter_icon), color = AppText, fontSize = 16.sp, modifier = Modifier.padding(top = 22.dp, bottom = 10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    for (a in Accent.entries) {
-                        val selected = SupportReminder.icon == a
-                        val name = stringResource(accentName(a))
-                        Image(
-                            painterResource(iconMark(a)),
-                            contentDescription = name,
-                            modifier = Modifier
-                                .size(52.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(tone(0xFF121212))
-                                .then(if (selected) Modifier.border(3.dp, AppText, RoundedCornerShape(14.dp)) else Modifier)
-                                .pressable(0.92f) { SupportReminder.setIcon(context, a) },
-                        )
+                if (context.packageName != "com.spotify.music") {
+                    Text(stringResource(R.string.supporter_icon), color = AppText, fontSize = 16.sp, modifier = Modifier.padding(top = 22.dp, bottom = 10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        for (a in Accent.entries) {
+                            val selected = SupportReminder.icon == a
+                            val name = stringResource(accentName(a))
+                            Image(
+                                painterResource(iconMark(a)),
+                                contentDescription = name,
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(tone(0xFF121212))
+                                    .then(if (selected) Modifier.border(3.dp, AppText, RoundedCornerShape(14.dp)) else Modifier)
+                                    .pressable(0.92f) { SupportReminder.setIcon(context, a) },
+                            )
+                        }
                     }
+                    Text(stringResource(R.string.supporter_icon_note), color = AppMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
                 }
-                Text(stringResource(R.string.supporter_icon_note), color = AppMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
             }
         }
     }

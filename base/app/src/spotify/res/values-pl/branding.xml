@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_log_copy">Kopiuj logcat Spotify</string>
+    <string name="app_name">Spotify</string>
+    <string name="background_playback_samsung">Samsung nadal może uśpić Spotify przy wyłączonym ekranie. Dodaj aplikację do „Aplikacje nigdy nieuśpione”: Ustawienia &gt; Bateria &gt; Limity użycia w tle.</string>
+    <string name="data_saver_summary">Przy danych komórkowych Spotify nie zużywa danych: grają tylko pobrane utwory i pliki lokalne</string>
+    <string name="downloads_source">Bezstratny FLAC, sprawdzony z oryginalnym nagraniem. Zapisany tylko w Spotify.</string>
+    <string name="language_auto_detail">Język Twojego telefonu, jeśli Spotify go ma (angielski, chiński, francuski, grecki, hiszpański, niemiecki, polski, portugalski, rosyjski, włoski), w przeciwnym razie angielski</string>
+    <string name="settings_keep_playing_detail">Gdy wyłączone, zamknięcie Spotify z listy ostatnich aplikacji zatrzymuje muzykę</string>
+    <string name="settings_release_notify_detail">Powiadomienie, gdy obserwowany artysta coś wyda; sprawdzane co kilka godzin, gdy Spotify działa</string>
+    <string name="settings_system_font_detail">Wyświetla tekst aplikacji czcionką telefonu zamiast czcionki Spotify</string>
+    <string name="setup_intro_title">Jak działa Spotify</string>
+    <string name="setup_quality_subtitle">Wybierz, jak Spotify odtwarza i zapisuje Twoją muzykę. Możesz to zmienić później w Ustawieniach.</string>
+    <string name="setup_title">Konfiguracja Spotify</string>
+    <string name="source_pick_active">Tymczasowy wybór na tę sesję: źródło %1$s jest pytane jako pierwsze, do ponownego uruchomienia Spotify.</string>
+    <string name="source_pick_detail">Odtwarza ten utwór i kolejne z wybranego źródła, do ponownego uruchomienia Spotify. Twoja kolejność w Ustawieniach pozostaje bez zmian.</string>
+    <string name="source_pick_temporary">Tymczasowo: najpierw do ponownego uruchomienia Spotify</string>
+    <string name="update_needs_permission">Aby zaktualizować, zezwól Spotify na instalowanie aplikacji, a potem wróć tutaj.</string>
+</resources>

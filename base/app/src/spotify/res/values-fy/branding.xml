@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_log_copy">Spotify-logcat kopiearje</string>
+    <string name="app_name">Spotify</string>
+    <string name="background_playback_samsung">Samsung kin Spotify noch altyd yn sliepstân sette mei it skerm út. Foegje it ta oan Apps dy\'t nea yn sliepstân geane: Ynstellings &gt; Batterij &gt; Eftergrûngebrûkslimiten.</string>
+    <string name="data_saver_summary">Op mobile data brûkt Spotify gjin data: allinnich ynladen nûmers en Lokale bestannen spylje</string>
+    <string name="downloads_source">Fan dyn downloadboarne-útwreiding, kontrolearre tsjin de orizjinele opname. Allinnich binnen Spotify bewarre.</string>
+    <string name="language_auto_detail">De taal fan dyn tillefoan as Spotify dy hat (Ingelsk, Sineesk, Frânsk, Frysk, Dútsk, Gryksk, Italjaansk, Poalsk, Portegeesk, Russysk, Spaansk), oars Ingelsk</string>
+    <string name="settings_keep_playing_detail">As dit út stiet, stoppet de muzyk ast Spotify út de resinte apps slútst</string>
+    <string name="settings_release_notify_detail">In melding as in artyst dy\'tst folgest wat útbringt, elke pear oere kontrolearre wylst Spotify draait</string>
+    <string name="settings_system_font_detail">Toant de tekst fan de app yn it lettertype fan dyn tillefoan yn plak fan Spotify\'s eigen</string>
+    <string name="setup_intro_title">Hoe\'t Spotify wurket</string>
+    <string name="setup_quality_subtitle">Kies hoe\'t Spotify dyn muzyk ôfspilet en bewarret. Do kinst it letter feroarje yn Ynstellings.</string>
+    <string name="setup_title">Spotify ynstelle</string>
+    <string name="source_pick_active">Tydlike kar foar dizze sesje: %1$s wurdt earst frege, oant Spotify opnij start.</string>
+    <string name="source_pick_detail">Spilet dit nûmer en de folgjende ôf fan de keazen boarne, oant Spotify opnij start. Dyn folchoarder yn Ynstellings bliuwt sa\'t er is.</string>
+    <string name="source_pick_temporary">Tydlik: earst oant Spotify opnij start</string>
+    <string name="update_needs_permission">Stean Spotify ta om apps te ynstallearjen om by te wurkjen, en kom dan hjir werom.</string>
+</resources>
