@@ -306,13 +306,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
         playsElsewhere.value || (now.value == null && cluster.value?.activeDeviceId?.let { it != deviceId } == true)
 
     /** The playback service in the foreground before the engine's player asks for the audio (Android refuses it otherwise). */
-    private suspend fun foreground() {
-        if (app.myspoti.host.android.PlaybackService.isRunning) return
-        app.myspoti.host.android.PlaybackService.ensureStarted(Graph.app)
-        kotlinx.coroutines.withTimeoutOrNull(FOREGROUND_MS) { while (!app.myspoti.host.android.PlaybackService.isRunning) kotlinx.coroutines.delay(40) }
-        kotlinx.coroutines.delay(150)
-    }
-    private const val FOREGROUND_MS = 2_000L
+    private suspend fun foreground() = app.myspoti.host.android.PlaybackService.awaitForeground(Graph.app)
     private const val LOAD_WAIT_MS = 6_000L
     override suspend fun seek(positionMs: Long) { invalidateRecovery(); queuedSteps.set(0); engine?.seekTo(positionMs) }
     override suspend fun setSpeed(speed: Double) { commandAtMs = System.currentTimeMillis(); ready().setSpeed(speed) }

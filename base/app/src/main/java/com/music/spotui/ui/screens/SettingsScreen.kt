@@ -174,8 +174,7 @@ fun SettingsScreen(navController: NavController) {
             }
             return@Column
         }
-        // One tab per group, shown in [TAB_ORDER]: where the music comes from first (the music
-        // account, then the sources that play and download), then how it is listened to, then the app.
+        // TAB_ORDER groups sources first, then playback and app settings.
         val tabs = listOf(R.string.settings_section_playback, R.string.settings_sources_tab, R.string.settings_section_lyrics, R.string.settings_section_downloads,
             R.string.settings_tab_appearance, R.string.settings_tab_about, R.string.accounts_title, R.string.settings_section_library)
         val order = if (car) TAB_ORDER - setOf(TAB_LYRICS, TAB_DOWNLOADS, TAB_LOOK) else TAB_ORDER
@@ -196,9 +195,8 @@ fun SettingsScreen(navController: NavController) {
             }
         }
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(androidx.compose.runtime.key(tab) { rememberScrollState() }).navigationBarsPadding()) { // each tab opens at its top
-            // The first source of each order, when it is an extension announcing settings in that tab.
+            // Show settings for the leading extension, including a source picked for this session.
             val registry by com.music.spotui.extensions.Extensions.registry.collectAsStateWithLifecycle()
-            // A source picked in the player for this session leads too ([com.music.spotui.extensions.SessionSource]).
             val session by com.music.spotui.extensions.Extensions.sessionSource.collectAsStateWithLifecycle()
             if (tab == 0) {
             Section(R.string.settings_section_playback)
@@ -1415,7 +1413,6 @@ private fun RemoveDownloadsRow() {
         },
     )
 }
-
 
 
 @Composable

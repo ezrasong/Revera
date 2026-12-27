@@ -33,71 +33,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okio.buffer
 import okio.source
-
-/** What the notification, lock screen, Bluetooth and Android Auto show. */
-data class NowPlayingInfo(
-    val id: String,
-    val title: String,
-    val artist: String,
-    val album: String,
-    val coverUrl: String?,
-    val durationMs: Long,
-    val positionMs: Long,
-    val playing: Boolean,
-    val buffering: Boolean = false,
-    val liked: Boolean = false,
-    val shuffle: Boolean = false,
-    val episode: Boolean = false,
-    val streamed: Boolean = true,
-    val speed: Float = 1f,
-    val repeat: Int = 0,
-    val radio: Boolean = false,
-) {
-    /**
-     * Audio goes on, or is about to: a song plays or loads, or an ad break runs. An ad is shown
-     * "paused" ([playing] false, for the screens) but the page plays it (muted) and the app is busy
-     * getting past it: the service keeps the foreground and its locks then, or a break over a
-     * minute let Android freeze the app (cached apps freezer, Android 14+) and, on Android 17,
-     * silence a player with no foreground service (background audio hardening).
-     */
-    val makesSound: Boolean get() = playing || buffering || id == AD_ID
-
-    /** Everything but the position: a moving position alone is not a new state. */
-    fun sameAs(other: NowPlayingInfo) = sameMetadata(other) && playing == other.playing && buffering == other.buffering &&
-        liked == other.liked && shuffle == other.shuffle && repeat == other.repeat && radio == other.radio && episode == other.episode && streamed == other.streamed &&
-        kotlin.math.abs(speed - other.speed) < 0.01f
-
-    /** The session's metadata is the same (what it carries with its artwork, sent again only when it changes). */
-    fun sameMetadata(other: NowPlayingInfo) = id == other.id && title == other.title && artist == other.artist &&
-        album == other.album && coverUrl == other.coverUrl && durationMs == other.durationMs
-
-    /** The notification shows the same (its text, its cover, its play / pause and 15 s buttons): not posted again. */
-    fun sameNotification(other: NowPlayingInfo) = title == other.title && artist == other.artist && album == other.album &&
-        coverUrl == other.coverUrl && playing == other.playing && episode == other.episode
-
-    /**
-     * Where the system's extrapolation of [before] (published [elapsedMs] ago) puts the position
-     * now is more than [toleranceMs] away from this state's: a seek, a stall caught up, a song
-     * shorter than said. Only then is a state that moved only its position published again.
-     */
-    fun positionJumpedFrom(before: NowPlayingInfo, elapsedMs: Long, toleranceMs: Long = POSITION_JUMP_MS): Boolean {
-        val running = before.playing && !before.buffering
-        val expected = before.positionMs + if (running) (elapsedMs * before.speed).toLong() else 0L
-        return kotlin.math.abs(positionMs - expected) > toleranceMs
-    }
-
-    companion object {
-        /** The [id] the app gives an ad break (the screens then say "Advertisement"). */
-        const val AD_ID = "spotify:ad"
-        /** See [positionJumpedFrom]. */
-        const val POSITION_JUMP_MS = 2_000L
-    }
-}
 
 /**
  * A row of the queue the car shows (Android Auto, some lock screens). [id] is all the car hands back
@@ -152,6 +93,10 @@ class PlaybackService : MediaBrowserServiceCompat() {
     private lateinit var session: MediaSessionCompat
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var foreground = false
+        set(value) {
+            field = value
+            foregroundReady.value = value
+        }
     private val car by lazy { Car.isCar(this) }
     private var lastCoverUrl: String? = null
     private var cover: Bitmap? = null
@@ -213,6 +158,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
 
     override fun onDestroy() {
         instance = null
+        foregroundReady.value = false
         handler.removeCallbacksAndMessages(null)
         releaseLocks()
         session.release()
@@ -954,15 +900,19 @@ class PlaybackService : MediaBrowserServiceCompat() {
         @Volatile var controls: PlaybackControls? = null
         @Volatile var library: MediaLibrary? = null
 
+        private val foregroundReady = kotlinx.coroutines.flow.MutableStateFlow(false)
+
         /**
          * Starts the service ahead of a play that is about to make sound: Android gives the audio
          * only to an app in the foreground, and a player that asks for it before the service is
          * up is refused and pauses itself (seen with the engine played from the background).
          */
-        fun ensureStarted(context: Context) {
-            if (instance != null) return
+        suspend fun awaitForeground(context: Context) {
+            if (foregroundReady.value) return
             runCatching { androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, PlaybackService::class.java)) }
                 .onFailure { AppLog.d("service not started for playback: ${it.javaClass.simpleName} ${it.message?.take(80)}") }
+                .getOrNull() ?: return
+            kotlinx.coroutines.withTimeoutOrNull(2_000L) { foregroundReady.first { it } }
         }
 
         /** Pushes the now-playing state; starts the service when playback starts. */

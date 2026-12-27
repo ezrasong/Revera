@@ -405,7 +405,6 @@ private fun PlaybackPage(navController: NavController, open: (SettingsPage) -> U
     // The first source of the audio order, when it is an extension announcing settings here:
     // they show, and Spotify's quality (kept, still used for what Spotify plays) leaves the screen.
     val registry by com.music.spotui.extensions.Extensions.registry.collectAsStateWithLifecycle()
-    // A source picked in the player for this session leads too ([com.music.spotui.extensions.SessionSource]).
     val session by com.music.spotui.extensions.Extensions.sessionSource.collectAsStateWithLifecycle()
     val ext = remember(registry, session) { com.music.spotui.extensions.Extensions.sectionPlacement(app.myspoti.extensions.SettingSection.PLAYBACK) }
     val extHeader = ext?.let { stringResource(R.string.ext_section_settings, it.name) }
@@ -1588,7 +1587,6 @@ private fun AccountsPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
         }
     }
 }
-
 
 /** A whole number of seconds from 0 to 90 with − and +; 0 reads as [zero] ("Automatic", "No limit"). */
 @Composable

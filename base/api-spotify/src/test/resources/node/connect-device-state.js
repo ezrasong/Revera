@@ -13,23 +13,28 @@ function page(initialDevices) {
     addEventListener() {}
   }
   const media = new Media();
-  const player = { getState: () => null, getEvents: () => ({ addListener() {} }) };
+  const starts = [], timers = [];
+  let current = null, preloads = 0, resumes = 0;
+  const player = { getState: () => current, skipToNext() {}, pause() {}, resume() { resumes++; }, getEvents: () => ({ addListener() {} }) };
   const values = {
     PlayerAPI: player,
     PlaybackAPI: { getVolume: async () => 1 },
     LibraryAPI: {}, TokenProvider: {},
-    PlayerSDK: { harmony: { _streamer: { _playerPromise: Promise.resolve({ _player: media }) } } },
+    PlayerSDK: { harmony: { _streamer: { _listPlayer: { _preloadUpcomingTrack() { preloads++; } }, _playerPromise: Promise.resolve({ _player: media }) } } },
     ConnectDevicesAPI: { getDevices: async () => { reads++; if (fail) throw new Error('offline'); return devices; } },
   };
   const entries = new Map(Object.entries(values).map(([name, value]) => [Symbol(name), value]));
   const platform = { getRegistry: () => ({ _map: entries, resolve: key => entries.get(key) }), getGraphQLLoader: () => ({}) };
   const root = { __reactContainer$fixture: { memoizedProps: { value: platform } }, querySelectorAll: () => [] };
-  const window = { addEventListener() {}, __mspHostPost() {} };
+  const window = { addEventListener() {}, __mspHostPost(raw) {
+    const msg = JSON.parse(raw);
+    if (msg.type === 'audioStart') starts.push(msg.id);
+  } };
   const document = { body: root, getElementById: () => root, addEventListener() {} };
   class Clock extends Date { static now() { return clock; } }
   vm.runInNewContext(script, {
     window, document, Document, HTMLMediaElement: Media, navigator: {}, location: { pathname: '/preferences' },
-    Date: Clock, setTimeout: () => 1, clearTimeout() {},
+    Date: Clock, setTimeout(fn, ms) { if (ms === 25) timers.push(fn); return 1; }, clearTimeout() {},
   });
   assert.equal(window.Myspoti.version, 1, 'the real bridge must finish service discovery');
   return {
@@ -38,6 +43,16 @@ function page(initialDevices) {
     advance() { clock += 6001; },
     fail() { fail = true; },
     reads: () => reads,
+    media, starts, preloads: () => preloads, resumes: () => resumes,
+    call: (method, args) => window.Myspoti.call(2, method, args),
+    track(uri, next) { current = { item: { uri }, nextItems: [{ uri: next }] }; },
+    async tick() {
+      await new Promise(resolve => setImmediate(resolve));
+      clock += 25;
+      media.currentTime += 0.025;
+      timers.splice(0).forEach(fn => fn());
+      await new Promise(resolve => setImmediate(resolve));
+    },
   };
 }
 
@@ -67,5 +82,35 @@ function page(initialDevices) {
   assert.equal((await offline.state()).remote, true, 'a failed read must not claim the remote device disappeared');
   const unknown = page([]); unknown.fail();
   assert.equal((await unknown.state()).remote, null, 'an initial failure is unknown');
-  console.log('Connect device state: all scenarios passed');
+  const local = page([{ isLocal: true, isActive: true }]);
+  const a = 'spotify:track:a', b = 'spotify:track:b';
+  local.track(a, b);
+  assert.equal(await local.call('player.preloadNext', {current: a, next: b}), false);
+  local.media.paused = false;
+  await local.call('player.preloadNext', {current: a, next: 'stale'});
+  assert.equal(local.preloads(), 0);
+  await local.call('player.preloadNext', {current: a, next: b});
+  assert.equal(local.preloads(), 1);
+  await local.call('player.next', {timingId: 4});
+  await local.tick(); await local.tick();
+  assert.deepEqual(local.starts, [], 'outgoing audio cannot complete a skip');
+  local.track(b, a);
+  local.media.muted = true;
+  await local.tick(); await local.tick();
+  assert.deepEqual(local.starts, []);
+  local.media.muted = false;
+  await local.tick(); await local.tick();
+  assert.deepEqual(local.starts, [4]);
+  await local.call('player.resume', {timingId: 5});
+  await local.call('player.pause', {});
+  await local.tick(); await local.tick();
+  assert.deepEqual(local.starts, [4], 'pause cancelled the pending timing');
+  local.media.paused = true;
+  local.track('spotify:ad:1', b);
+  await local.call('player.resumeAd');
+  assert.equal(local.resumes(), 2);
+  local.devices([{isLocal: false, isActive: true}]);
+  await local.call('player.resumeAd');
+  assert.equal(local.resumes(), 2, 'a cached local flag cannot resume on the PC');
+  console.log('Connect device state, local preroll, ad handoff and start timing passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

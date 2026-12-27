@@ -381,9 +381,9 @@
   // read at most once every ACTIVE_CACHE_MS and reused (a transfer happens minutes apart).
   const ACTIVE_CACHE_MS = 6000;
   let activeValue = null, remoteValue = null, activeAt = 0;
-  const activeDevice = async () => {
+  const activeDevice = async (fresh = false) => {
     const now = Date.now();
-    if (activeValue !== null && now - activeAt < ACTIVE_CACHE_MS) return activeValue;
+    if (!fresh && activeValue !== null && now - activeAt < ACTIVE_CACHE_MS) return activeValue;
     try {
       const devices = await need().resolve('ConnectDevicesAPI').getDevices();
       const me = devices.find(d => d.isLocal);
@@ -392,7 +392,7 @@
       // session must not make every later Resume target an empty Web Player instead.
       remoteValue = devices.some(d => !d.isLocal && d.isActive);
       activeAt = now;
-    } catch (e) { /* unknown: the caller keeps the last answer */ }
+    } catch (e) { if (fresh) return null; }
     return activeValue;
   };
 
@@ -441,6 +441,17 @@
     },
     'player.pause': () => need().player.pause(),
     'player.resume': () => need().player.resume(),
+    // A cached active flag can belong to the instant before a Connect handoff.
+    // A late reply or a newer transport command invalidates this one attempt.
+    'player.resumeAd': async () => {
+      const token = observation, started = Date.now();
+      const local = await localPlayer();
+      if (!(await activeDevice(true)) || remoteValue || token !== observation || Date.now() - started > 700) return false;
+      const el = local && local._player;
+      const item = need().player.getState()?.item;
+      if (!(el instanceof HTMLMediaElement) || !el.paused || el.ended || el.error || !item || !isAd(item)) return false;
+      return need().player.resume();
+    },
     'player.seek': a => need().player.seekTo(a.positionMs),
     'player.next': () => need().player.skipToNext(),
     'player.previous': () => need().player.skipToPrevious(),

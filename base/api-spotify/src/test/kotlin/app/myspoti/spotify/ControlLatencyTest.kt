@@ -74,12 +74,12 @@ class ControlLatencyTest {
     private fun track(name: String) =
         """{"kind":"track","uri":"spotify:track:$name","uid":"u$name","name":"$name","durationMs":200000}"""
 
-    private suspend fun playing(positionMs: Long = 10_000) {
+    private suspend fun playing(positionMs: Long = 10_000, waitForMedia: Boolean = true) {
         host.post("""{"type":"ready"}""")
         time.waitFor("page ready", 1_000) { bridge.ready.value }
         host.post("""{"type":"state","state":{"track":${track("A")},"contextUri":"spotify:playlist:C","previous":${track("P")},"next":${track("B")},"isPaused":false,"isBuffering":false,"positionMs":$positionMs,"timestamp":${time.now()},"restrictions":{}}}""")
         time.waitFor("song state", 1_000) { player.state.value?.item?.uri == "spotify:track:A" }
-        time.waitFor("media state", 2_000) { host.calls.any { it.first == "media.state" } }
+        if (waitForMedia) time.waitFor("media state", 2_000) { host.calls.any { it.first == "media.state" } }
         delay(20)
     }
 
@@ -246,7 +246,7 @@ class ControlLatencyTest {
 
     @Test fun earlyLookaheadRetriesOnlyIfTheElementWasNotReady() = time.test {
         host.deferPreload = true
-        playing(positionMs = 0)
+        playing(positionMs = 0, waitForMedia = false)
         delay(400)
         assertEquals(1, called("player.preloadNext"))
         host.deferPreload = false
@@ -255,7 +255,7 @@ class ControlLatencyTest {
     }
 
     @Test fun remoteHandoffCancelsLookaheadBeforeDispatch() = time.test {
-        playing(positionMs = 0)
+        playing(positionMs = 0, waitForMedia = false)
         player.remoteControl = true
         delay(3_000)
         assertEquals(0, called("player.preloadNext"))

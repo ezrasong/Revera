@@ -40,8 +40,7 @@ import java.io.ByteArrayInputStream
 class WebPlayerHost(private val context: Context) : BridgeHost {
     private val main = Handler(Looper.getMainLooper())
 
-    // DROP_OLDEST: tryEmit under a main-thread stall must not drop the newest
-    // state/result (the default SUSPEND overflow drops exactly the new value).
+    // DROP_OLDEST keeps fresh state and command results during a main-thread stall.
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     override val messages: SharedFlow<String> = _messages
 
@@ -150,8 +149,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                     current = network
                     previousDefault = network
                     // The capability callback determines whether this default can carry playback.
-                    // Keep the previous identity across onLost so a later cellular default still
-                    // drops sockets that belong to the old Wi-Fi network.
+                    // Preserve the last network across onLost to close old sockets on handoff.
                     if (was == null || was == network) return
                     AppLog.d("network changed: the relay's and the API's idle connections dropped")
                     ControlRelay.resetConnections()

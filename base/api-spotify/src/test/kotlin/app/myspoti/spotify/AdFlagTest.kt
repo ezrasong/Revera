@@ -29,7 +29,7 @@ class AdFlagTest {
             val value = when (m.groupValues[2]) {
                 "player.state" -> pageState
                 "media.state" -> media
-                "player.resume" -> { resumes++; "null" }
+                "player.resumeAd" -> { resumes++; "null" }
                 "player.play" -> { plays += m.groupValues[3]; "null" }
                 else -> "null"
             }

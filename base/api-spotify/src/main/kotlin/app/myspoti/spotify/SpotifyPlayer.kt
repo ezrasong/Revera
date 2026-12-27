@@ -936,7 +936,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             val failed = media?.error != null || media?.ended == true || frozen
             if (adProgress.canResume(now, !failed && media?.paused == true && media.active == true)) {
                 // Try the existing local element once before destroying the session.
-                runCatching { bridge.call("player.resume", timeoutMs = 750, quiet = true) }
+                runCatching { bridge.call("player.resumeAd", timeoutMs = 750, quiet = true) }
                 return
             }
             if (!adProgress.stalled(now, media?.time, failed)) return
