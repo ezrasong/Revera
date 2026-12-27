@@ -219,6 +219,8 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     private val refusedKinds = java.util.concurrent.ConcurrentHashMap<String, Long>()
     /** The page was reloaded once this session for an account refused everything. */
     @Volatile private var refusedReloaded = false
+    /** Everything was refused and no song was heard since: one more refusal is told at once, however late it comes. */
+    @Volatile private var refusedStands = false
     @Volatile private var refusedAllToldAt = 0L
     private val _refusedAll = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     /**
@@ -1120,7 +1122,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             val silent = silentSince != 0L && now - silentSince >= silentThreshold
             val reason = s?.takeUnless { it.isBuffering }?.let { stallOf(it, now, pausedByUser) }
             // A song heard again: a reload for a stale token may be tried again from the first gap.
-            if (playingHere && moved) authReloads = 0
+            if (playingHere && moved) { authReloads = 0; refusedStands = false }
             if (pausedByUser) continue
             if (reason == null) terminalSince = 0L else if (terminalSince == 0L) terminalSince = now
             when {
@@ -1227,7 +1229,6 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         }
     }
 
-    /** Spotify refused the last play: once, the list is played from its start instead. */
     /**
      * Spotify refused the last play (`402 COMMAND_FAILED`). Each refusal within the window moves
      * one step down, so a play that works never pays for any of it:
@@ -1253,7 +1254,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         if (kind != null) {
             refusedKinds[kind] = now
             refusedKinds.entries.removeIf { now - it.value > REFUSED_KINDS_MS }
-            if (refusedKinds.size >= 2) { refusedEverything(); return }
+            if (refusedKinds.size >= 2 || refusedStands) { refusedEverything(); return }
         }
         val last = lastPlay ?: return
         if (now - last.third > if (late) LATE_REFUSED_WINDOW_MS else REFUSED_WINDOW_MS) return
@@ -1304,6 +1305,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
 
     private fun refusedEverything() {
         refusalStep = 0
+        refusedStands = true
         val now = clock()
         if (now - refusedAllToldAt > REFUSED_TOLD_GAP_MS) {
             refusedAllToldAt = now
