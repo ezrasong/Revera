@@ -125,4 +125,26 @@ class SegmentDataSourceTest {
         now = 35_000L
         assertEquals(null, window.activate(media("a")).prefixAt(0))
     }
+
+    @Test fun speculativeFailureLeavesForegroundReadsAvailable() = runBlocking {
+        var attempts = 0
+        val cold = CdnItem(media("a"), object : Http {
+            override suspend fun request(request: app.myspoti.engine.HttpRequest): HttpResponse {
+                if (++attempts == 1) throw java.io.IOException("temporary network loss")
+                return HttpResponse(206, emptyMap(), bytes.copyOf(8))
+            }
+        }, {})
+        val job = async { cold.prefetchOptional() }
+        cold.prefetchJob = job
+        job.await()
+        assertEquals(null, cold.prefixAt(0))
+        val source = SegmentDataSource { cold }
+        try {
+            source.open(DataSpec.Builder().setUri(cold.uri).setLength(4).build())
+            assertEquals(4, source.read(ByteArray(4), 0, 4))
+            assertEquals(2, attempts)
+        } finally {
+            source.close()
+        }
+    }
 }

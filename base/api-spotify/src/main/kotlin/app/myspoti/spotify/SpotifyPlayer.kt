@@ -2515,6 +2515,8 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             recoveryJob?.cancel()
             recoveryJob = scope.launch {
                 delay(NEXT_LOST_MS)
+                if (!skipStuck(movement, from) || skipsHeld) return@launch
+                reconcilePage()
                 val now = lastTrackState
                 if (now?.contextUri != ctx || now.isBuffering || now.isPaused || !sameQueueAnchor(s.item, now.item) ||
                     !skipStuck(movement, from) || skipsHeld) return@launch

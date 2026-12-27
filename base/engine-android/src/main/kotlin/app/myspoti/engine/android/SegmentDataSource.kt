@@ -80,6 +80,16 @@ internal class CdnItem(val media: PlayableMedia, private val http: Http, private
         readyPrefix = bytes
     }
 
+    /** A speculative miss must not cancel the parent playback coroutine. The
+     * foreground loader can still request its individual ranges normally. */
+    suspend fun prefetchOptional() {
+        try {
+            prefetch()
+        } catch (e: IOException) {
+            log("preload unavailable: ${e.javaClass.simpleName}")
+        }
+    }
+
     /** Only a complete startup range for this exact file can satisfy an open. */
     fun reusePrefix(bytes: ByteArray) {
         if (prefixEnd > 0 && bytes.size.toLong() == prefixEnd) readyPrefix = bytes

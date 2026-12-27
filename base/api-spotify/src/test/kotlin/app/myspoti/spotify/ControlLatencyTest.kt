@@ -292,4 +292,14 @@ class ControlLatencyTest {
         assertEquals("Playback timing native previous: dispatch=12 ms, start=112 ms", timer.finish(second, PlaybackLatency.Backend.NATIVE))
         assertEquals(null, timer.finish(second, PlaybackLatency.Backend.NATIVE))
     }
+
+    @Test fun lostPreviousEventDoesNotRestartThePredecessor() = time.test {
+        playing(positionMs = 200)
+        player.previous()
+        host.snapshot = """{"track":${track("P")},"isPaused":false,"positionMs":0,"timestamp":${time.now()},"restrictions":{}}"""
+        delay(SpotifyPlayer.NEXT_LOST_MS + 100)
+        assertEquals("spotify:track:P", player.state.value?.item?.uri)
+        assertEquals(1, called("player.previous"))
+        assertEquals(0, called("player.play"))
+    }
 }

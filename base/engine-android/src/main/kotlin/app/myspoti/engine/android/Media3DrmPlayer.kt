@@ -331,9 +331,10 @@ class Media3DrmPlayer(
         val item = items.prepare(media) ?: return
         scope.launch {
             if (!items.isUpcoming(item)) return@launch
-            val job = async { item.prefetch() }.also { item.prefetchJob = it }
+            val job = async { item.prefetchOptional() }.also { item.prefetchJob = it }
             ensureCertificate(licence)
-            runCatching { job.await() }.onFailure { log("preload ${media.trackUri}: CDN failed: ${it.message}") }
+            job.await()
+            if (!items.isUpcoming(item)) return@launch
             val pssh = item.widevinePsshFromPrefix() ?: media.widevinePssh
             if (pssh == null) return@launch log("preload ${media.trackUri}: no pssh, licence at load")
             val format = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_AAC)
@@ -347,7 +348,7 @@ class Media3DrmPlayer(
                 if (session != null) {
                     if (items.isUpcoming(item)) preloads[media.fileId] = session else releaseOnPlayback(session)
                 }
-                log("preload ${media.trackUri}: first segment in memory, licence requested")
+                log("preload ${media.trackUri}: licence requested")
             }
         }
     }
