@@ -1,5 +1,6 @@
 package com.music.spotui.di
 import app.myspoti.host.android.AppLog
+import app.myspoti.spotify.PlaybackLatency.Control as TimedControl
 
 import android.content.Context
 import android.os.Handler
@@ -1658,7 +1659,7 @@ object SongPlayer {
         spotifyFirst: Boolean = true, skipNetworkWait: Boolean = false,
     ) {
         nativeSourceDue = null
-        userActed()
+        userActed(TimedControl.PLAY)
         webSpotifyDue = null; webSpotifyFallback = false
         lastPlayableTailUri = ""
         webAutoplaySeq++
@@ -2264,12 +2265,12 @@ object SongPlayer {
     /** When the user last skipped, went back, paused, played or picked a song (elapsedRealtime). */
     @Volatile private var userActedAt = 0L
     private var waitingForNetwork: kotlinx.coroutines.Job? = null
-    private fun userActed() {
+    private fun userActed(control: TimedControl? = null) {
         NativeAudio.invalidateRecovery()
         waitingForNetwork?.cancel(); waitingForNetwork = null
         VolumePlayback.cancelResume()
         userActedAt = android.os.SystemClock.elapsedRealtime()
-        if (MyspotiRuntime.isStarted) runCatching { MyspotiRuntime.spotify.player.noteUserAction() }
+        if (MyspotiRuntime.isStarted) runCatching { MyspotiRuntime.spotify.player.noteUserAction(control) }
         invalidateHandoff()
     }
 
@@ -2840,7 +2841,7 @@ object SongPlayer {
     fun play(by: String = "user") {
         AppLog.d("play asked by $by")
         if (by != BY_CALL) callPause.userActed()
-        userActed()
+        userActed(TimedControl.RESUME)
         if (nativeSourceDue == _nowPlaying.value.uri) {
             nativeSourceDue = null
             val np = _nowPlaying.value
@@ -2995,7 +2996,7 @@ object SongPlayer {
     fun next(by: String = "user") {
         Log.d(TAG, "next tapped")
         AppLog.d("next asked by $by")
-        userActed()
+        userActed(TimedControl.NEXT)
         Haptics.click()
         if (MixedPlaylistQueue.active) { MixedPlaylistQueue.step(forward = true); return }
         if (YtmWebPlayback.active || (!LocalPlayer.active.value && _nowPlaying.value.uri.startsWith("ytmusic:track:"))) { YtmWebPlayback.step(true); return }
@@ -3236,7 +3237,7 @@ object SongPlayer {
 
     fun previous(by: String = "user") {
         AppLog.d("previous asked by $by")
-        userActed()
+        userActed(TimedControl.PREVIOUS)
         Haptics.click()
         if (MixedPlaylistQueue.active) {
             if (getCurrentPosition() > 3_000L) seekTo(0L) else MixedPlaylistQueue.step(forward = false)
@@ -3610,7 +3611,7 @@ object SongPlayer {
     fun swipeNext() = next()
 
     fun swipePrevious() {
-        userActed()
+        userActed(TimedControl.PREVIOUS)
         Haptics.click()
         if (YtmWebPlayback.active || (!LocalPlayer.active.value && _nowPlaying.value.uri.startsWith("ytmusic:track:"))) {
             YtmWebPlayback.step(false, restartAllowed = false); return
@@ -4387,7 +4388,7 @@ object SongPlayer {
         }
         if (item.provider == YtmDownloadRadio.PROVIDER) { YtmDownloadRadio.play(item.uri); return }
         if (item.provider == "ytmusic") { YtmWebPlayback.skipTo(item.uid); return }
-        userActed()
+        userActed(TimedControl.PLAY)
         if (MixedPlaylistQueue.jumpToQueueItem(item.uid)) return
         routeAsk.incrementAndGet(); routingState.value = null; routingSongs = null
         // Its index found now: a row shown in a just-dragged order carries the index it had before (see localIndex).

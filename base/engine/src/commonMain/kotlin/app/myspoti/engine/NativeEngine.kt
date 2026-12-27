@@ -991,8 +991,8 @@ class NativeEngine(
                     timeline.firstPlay(p, e.positionMs)
                     // The timeline went out right after the next track's first audio following a
                     // natural end, and 120 s after that (end-of-track: +0.45 s, then +120 s).
-                    if (flushOnFirstPlay) { flushOnFirstPlay = false; flushTimeline() }
                     if (config.preloadBeforeEndMs == null) preloadNext(p)
+                    if (flushOnFirstPlay) { flushOnFirstPlay = false; flushTimeline() }
                 }
                 if (p.pending == Playback.Pending.Resume) {
                     p.pending = null
@@ -1132,7 +1132,6 @@ class NativeEngine(
     /** Resolves and licenses the track `advance` (else `skip_next`) leads to, so a skip starts at once. */
     private fun preloadNext(p: Playback) {
         if (p.preloaded) return
-        p.preloaded = true
         val sm = machine ?: return
         val state = stateFor(sm, p.stateId) ?: return
         val resolved = nextAfter(sm, state, p.track) ?: return
@@ -1140,6 +1139,7 @@ class NativeEngine(
             it.contentType != "AD" && (state.options?.repeatingTrack == true || resolved.second.trackProvider == "queue" || !isDuplicateRelease(p.track, it))
         } ?: return
         val file = Resolver.chooseFile(track, formatFilter, lowestQuality) ?: return
+        p.preloaded = true
         val cached = resolver.cached(file.fileId)
         val pending = Lookahead(file.fileId, scope.async {
             try {

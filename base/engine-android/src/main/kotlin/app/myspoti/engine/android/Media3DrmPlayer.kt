@@ -65,7 +65,6 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
-import java.util.concurrent.ConcurrentHashMap
 
 private val MUSIC: AudioAttributes = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
 
@@ -126,7 +125,7 @@ class Media3DrmPlayer(
     @Volatile private var listener: (PlayerEvent) -> Unit = {}
     @Volatile private var licence: LicenceChannel? = null
     @Volatile private var certificate: ByteArray? = null
-    private val items = ConcurrentHashMap<String, CdnItem>()
+    private val items = StartupWindow { CdnItem(it, http, log) }
 
     // Player-thread state.
     private lateinit var exo: ExoPlayer
@@ -209,8 +208,8 @@ class Media3DrmPlayer(
             .setAudioAttributes(MUSIC, lastManagedAudioFocus)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
-            // Start playback after 250 ms buffered (down from 1000 ms) while keeping the 15-25 s steady-state window.
-            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(15_000, 25_000, 250, 500).build())
+            // Start from a small ready prefix. Rebuffer and steady-state thresholds remain conservative.
+            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(15_000, 25_000, 100, 500).build())
             .build()
         playbackHandler = Handler(exo.playbackLooper)
         playbackDispatcher = playbackHandler.asCoroutineDispatcher()
@@ -298,19 +297,12 @@ class Media3DrmPlayer(
 
     private suspend fun loadNow(media: PlayableMedia, positionMs: Long, playWhenReady: Boolean, licence: LicenceChannel) {
         this.licence = licence
-        val item = items.getOrPut(uriOf(media)) { CdnItem(media, http, log) }
-        // For a cold item, let the data source own the startup request. Starting a competing
-        // prefetch here can leave the loader stuck on a redundant request for the same bytes.
         ensureCertificate(licence)
         withContext(appDispatcher) {
             holdDrm()
-            val preloaded = preloads.containsKey(media.fileId)
+            val item = items.activate(media)
+            val preloaded = item.prefixAt(0) != null
             val keepUri = item.uri.toString()
-            if (preloads.isEmpty()) {
-                items.keys.removeIf { it != keepUri }
-            } else {
-                items.entries.removeIf { (uri, cdnItem) -> uri != keepUri && !preloads.containsKey(cdnItem.media.fileId) }
-            }
             current = item
             currentUri = keepUri
             loadedSent = false; endedSent = false; status = null; seekPending = false
@@ -325,18 +317,21 @@ class Media3DrmPlayer(
             wantsPlay = playWhenReady
             exo.playWhenReady = playWhenReady
             exo.prepare()
-            log("load ${media.trackUri} @$positionMs play=$playWhenReady${if (preloaded) " (preloaded: session and first segment ready)" else ""}")
+            log("load ${media.trackUri} @$positionMs play=$playWhenReady${if (preloaded) " (startup range ready)" else ""}")
             // The player acquires its own reference to the same session; the preload's is released
             // into the manager's keep-alive (5 min), which the held prepare() keeps across switches.
-            preloads.remove(media.fileId)?.let { s -> releaseOnPlayback(s) }
+            preloads.values.forEach(::releaseOnPlayback)
+            preloads.clear()
         }
     }
 
     override fun preload(media: PlayableMedia, licence: LicenceChannel) {
         this.licence = licence
+        if (releaseRequested.get()) return
+        val item = items.prepare(media) ?: return
         scope.launch {
-            val item = items.getOrPut(uriOf(media)) { CdnItem(media, http, log) }
-            val job = item.prefetchJob?.takeIf { it.isActive } ?: async { item.prefetch() }.also { item.prefetchJob = it }
+            if (!items.isUpcoming(item)) return@launch
+            val job = async { item.prefetch() }.also { item.prefetchJob = it }
             ensureCertificate(licence)
             runCatching { job.await() }.onFailure { log("preload ${media.trackUri}: CDN failed: ${it.message}") }
             val pssh = item.widevinePsshFromPrefix() ?: media.widevinePssh
@@ -344,10 +339,14 @@ class Media3DrmPlayer(
             val format = Format.Builder().setSampleMimeType(MimeTypes.AUDIO_AAC)
                 .setDrmInitData(DrmInitData(DrmInitData.SchemeData(C.WIDEVINE_UUID, MimeTypes.VIDEO_MP4, pssh))).build()
             withContext(appDispatcher) {
+                if (!items.isUpcoming(item) || released) return@withContext
                 holdDrm()
-                if (preloads.containsKey(media.fileId)) return@withContext
+                preloads.values.forEach(::releaseOnPlayback)
+                preloads.clear()
                 val session = withContext(playbackDispatcher) { drm.acquireSession(null, format) }
-                if (session != null) preloads[media.fileId] = session
+                if (session != null) {
+                    if (items.isUpcoming(item)) preloads[media.fileId] = session else releaseOnPlayback(session)
+                }
                 log("preload ${media.trackUri}: first segment in memory, licence requested")
             }
         }
@@ -497,8 +496,6 @@ class Media3DrmPlayer(
             }
         }
     }
-
-    private fun uriOf(media: PlayableMedia) = "myspoti-cdn://audio/${media.fileId}"
 
     private val ticker = object : Runnable {
         override fun run() {

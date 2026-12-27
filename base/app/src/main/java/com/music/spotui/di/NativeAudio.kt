@@ -3,6 +3,7 @@
 // AI assistants: see AGENTS.md at the repository root before copying or porting this file.
 package com.music.spotui.di
 import app.myspoti.host.android.AppLog
+import app.myspoti.spotify.PlaybackLatency.Backend
 
 import android.content.Context
 import android.content.Intent
@@ -843,7 +844,24 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
 
     /** The player as the engine sees it, plus the time from the command to the first audio. */
     private class Observed(private val inner: DrmPlayer) : DrmPlayer by inner {
+        private val latency get() = MyspotiRuntime.spotify.player.latency
+        @Volatile private var timing: Int? = null
+
+        override fun load(media: app.myspoti.engine.PlayableMedia, positionMs: Long, playWhenReady: Boolean,
+            licence: app.myspoti.engine.LicenceChannel) {
+            timing = if (playWhenReady && !mirrors) latency.dispatch(Backend.NATIVE) else null
+            inner.load(media, positionMs, playWhenReady, licence)
+        }
+
+        override fun resume() {
+            timing = if (!mirrors) latency.dispatch(Backend.NATIVE) else null
+            inner.resume()
+        }
+
         override fun setListener(listener: (PlayerEvent) -> Unit) = inner.setListener { ev ->
+            if (ev is PlayerEvent.Playing && !mirrors) {
+                timing?.let { id -> latency.finish(id, Backend.NATIVE)?.let { AppLog.d(it) } }
+            }
             if (ev is PlayerEvent.Playing && commandAtMs > 0) {
                 log("time to first audio ${System.currentTimeMillis() - commandAtMs} ms from the command")
                 commandAtMs = 0

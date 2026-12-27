@@ -7,8 +7,21 @@ internal class AdProgress {
     private var lastTime: Double? = null
     private var failedSince: Long? = null
     private var lastRepair: Long? = null
+    private var pausedSince: Long? = null
+    private var triedResume = false
+
+    fun canResume(now: Long, pausedHere: Boolean): Boolean {
+        if (!pausedHere) pausedSince = null
+        if (!pausedHere || triedResume) return false
+        val since = pausedSince ?: now.also { pausedSince = it }
+        if (now - since < 1_000L) return false
+        triedResume = true
+        return true
+    }
 
     fun reset() {
+        pausedSince = null
+        triedResume = false
         observedSince = null
         lastTime = null
         failedSince = null

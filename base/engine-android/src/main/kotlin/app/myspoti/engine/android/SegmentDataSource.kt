@@ -80,6 +80,11 @@ internal class CdnItem(val media: PlayableMedia, private val http: Http, private
         readyPrefix = bytes
     }
 
+    /** Only a complete startup range for this exact file can satisfy an open. */
+    fun reusePrefix(bytes: ByteArray) {
+        if (prefixEnd > 0 && bytes.size.toLong() == prefixEnd) readyPrefix = bytes
+    }
+
     fun prefixAt(position: Long): ByteArray? = readyPrefix?.takeIf { position in 0L until it.size.toLong() }
     fun mayPrefetch(position: Long) = position in 0L until prefixEnd
     fun peekInit(): ByteArray? = readyPrefix?.let { it.copyOf(minOf(media.firstSegmentOffset, it.size.toLong()).toInt()) }

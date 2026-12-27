@@ -157,6 +157,7 @@ class Bridge(
                 else waiter.completeExceptionally(BridgeException(field("error")?.contentOrNull ?: "bridge error"))
             }
             "state" -> _events.tryEmit(Event("state", msg["state"] ?: JsonNull, page))
+            "audioStart" -> _events.tryEmit(Event("audioStart", msg["id"] ?: JsonNull, page))
             "queue" -> _events.tryEmit(Event("queue", msg["queue"] ?: JsonNull, page))
             // Spotify refused a playback command (HTTP 402/403 on Connect), see ControlRelay.
             "refused" -> _events.tryEmit(Event("refused", msg, page))

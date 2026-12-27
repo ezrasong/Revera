@@ -22,12 +22,14 @@ class AdFlagTest {
         /** What the page answers to "player.state": the song it really plays. */
         @Volatile var pageState = "null"
         var media = "null"
+        var resumes = 0
         val plays = mutableListOf<String>()
         override suspend fun evaluate(script: String) {
             val m = Regex("""Myspoti\.call\((\d+), "([^"]+)", (.*)\)\.catch""", RegexOption.DOT_MATCHES_ALL).find(script) ?: return
             val value = when (m.groupValues[2]) {
                 "player.state" -> pageState
                 "media.state" -> media
+                "player.resume" -> { resumes++; "null" }
                 "player.play" -> { plays += m.groupValues[3]; "null" }
                 else -> "null"
             }
@@ -193,5 +195,36 @@ class AdFlagTest {
         host.post("""{"type":"state","state":${stateOf(track("first"))}}""")
         delay(2_000)
         assertEquals(2, host.plays.size)
+    }
+
+    @Test fun aPausedLocalBreakGetsOneResumeBeforeReload() = time.test {
+        var reloads = 0
+        player.reloadHost = { reloads++ }
+        host.media = """{"paused":true,"active":true,"time":1}"""
+        host.pageState = stateOf(ad)
+        host.post("""{"type":"ready"}""")
+        waitFor("page ready") { bridge.ready.value }
+        repeat(5) {
+            host.post("""{"type":"state","state":${stateOf(ad)}}""")
+            delay(1_000)
+        }
+        assertEquals(1, host.resumes)
+        host.media = """{"paused":false,"active":true,"time":2}"""
+        host.post("""{"type":"state","state":${stateOf(track("B"))}}""")
+        waitFor("break ended") { !player.adPlaying.value }
+        assertEquals(0, reloads)
+    }
+
+    @Test fun anEndedAdReadsTheNewSongBeforeRestartingThePage() = time.test {
+        var reloads = 0
+        player.reloadHost = { reloads++ }
+        host.media = """{"paused":true,"active":true,"time":30,"error":"network"}"""
+        host.pageState = stateOf(track("B"))
+        host.post("""{"type":"ready"}""")
+        waitFor("page ready") { bridge.ready.value }
+        host.post("""{"type":"state","state":${stateOf(ad)}}""")
+        waitFor("song recovered", 2_000) { player.state.value?.item?.uri == "spotify:track:B" }
+        assertEquals(0, host.resumes)
+        assertEquals(0, reloads)
     }
 }

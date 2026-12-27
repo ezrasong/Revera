@@ -90,4 +90,39 @@ class SegmentDataSourceTest {
             prefetch.await()
         }
     }
+
+    private fun media(id: String, expiry: Long = Long.MAX_VALUE) = PlayableMedia(
+        "test:$id", id, 10, "mp4a.40.2", 128_000, listOf("https://cdn.invalid/audio"),
+        emptyMap(), 0L..3L, 4L, 1_000, item.media.segments, null, 3_000L, null, expiry,
+    )
+
+    @Test fun backtrackingKeepsTwoStartupRangesAndReusesTheNextPreparation() {
+        val window = StartupWindow { CdnItem(it, object : Http {
+            override suspend fun request(request: app.myspoti.engine.HttpRequest): HttpResponse = error("no network")
+        }, {}) }
+        val start = bytes.copyOf(8)
+        window.activate(media("a")).reusePrefix(start)
+        val b = checkNotNull(window.prepare(media("b")))
+        b.reusePrefix(start)
+        assertEquals(b, window.activate(media("b")))
+        window.activate(media("c")).reusePrefix(start)
+        assertArrayEquals(start, window.activate(media("a")).prefixAt(0))
+        window.activate(media("d")).reusePrefix(start)
+        assertEquals(null, window.activate(media("b")).prefixAt(0))
+        window.clear()
+        assertEquals(null, window.activate(media("d")).prefixAt(0))
+    }
+
+    @Test fun expiresOldStartsAndRetiresSupersededPreparations() {
+        var now = 0L
+        val window = StartupWindow({ now }) { CdnItem(it, object : Http {
+            override suspend fun request(request: app.myspoti.engine.HttpRequest): HttpResponse = error("no network")
+        }, {}) }
+        window.activate(media("a", 90_000L)).reusePrefix(bytes.copyOf(8))
+        val stale = checkNotNull(window.prepare(media("b")))
+        window.activate(media("c"))
+        assertEquals(false, window.isUpcoming(stale))
+        now = 35_000L
+        assertEquals(null, window.activate(media("a")).prefixAt(0))
+    }
 }

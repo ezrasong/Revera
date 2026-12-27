@@ -23,6 +23,8 @@ class ControlLatencyTest {
         val calls = CopyOnWriteArrayList<Triple<String, String, Long>>()
         var now = { 0L }
         var mediaPaused = false
+        var deferPreload = false
+        var snapshot = "null"
         private val gates = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
 
         fun block(method: String) {
@@ -38,7 +40,9 @@ class ControlLatencyTest {
             val method = m.groupValues[2]
             calls += Triple(method, m.groupValues[3], now())
             gates[method]?.await()
-            val value = if (method == "media.state") {
+            val value = if (method == "player.preloadNext" && deferPreload) "false"
+            else if (method == "player.state") snapshot
+            else if (method == "media.state") {
                 """{"paused":$mediaPaused,"muted":false,"level":1,"own":1,"time":10,"active":true}"""
             } else "null"
             messages.emit("""{"type":"result","id":${m.groupValues[1]},"ok":true,"value":$value}""")
@@ -238,5 +242,54 @@ class ControlLatencyTest {
         player.remoteControl = true
         delay(SpotifyPlayer.NEXT_LOST_MS + 100)
         assertEquals(0, called("player.play"))
+    }
+
+    @Test fun earlyLookaheadRetriesOnlyIfTheElementWasNotReady() = time.test {
+        host.deferPreload = true
+        playing(positionMs = 0)
+        delay(400)
+        assertEquals(1, called("player.preloadNext"))
+        host.deferPreload = false
+        delay(6_000)
+        assertEquals(2, called("player.preloadNext"))
+    }
+
+    @Test fun remoteHandoffCancelsLookaheadBeforeDispatch() = time.test {
+        playing(positionMs = 0)
+        player.remoteControl = true
+        delay(3_000)
+        assertEquals(0, called("player.preloadNext"))
+    }
+
+    @Test fun lostTrackEventIsRecoveredWithoutASecondCommand() = time.test {
+        playing()
+        player.next()
+        host.snapshot = """{"track":${track("B")},"isPaused":false,"positionMs":0,"timestamp":${time.now()},"restrictions":{}}"""
+        delay(SpotifyPlayer.NEXT_LOST_MS + 200)
+        assertEquals("spotify:track:B", player.state.value?.item?.uri)
+        assertEquals(1, called("player.next"))
+        assertEquals(0, called("player.play"))
+    }
+
+    @Test fun onlyCurrentControlAcceptsAPlayerStart() = time.test {
+        playing()
+        player.noteUserAction(PlaybackLatency.Control.NEXT)
+        player.next()
+        assertTrue(host.calls.single { it.first == "player.next" }.second.contains(""""timingId":1"""))
+        host.post("""{"type":"audioStart","id":1}""")
+        time.waitFor("timing", 100) { player.latency.diagnostics().isNotEmpty() }
+        assertEquals("Playback timing web next", player.latency.diagnostics().single().first)
+        val timer = PlaybackLatency(time::now)
+        timer.begin(PlaybackLatency.Control.NEXT)
+        val first = timer.dispatch(PlaybackLatency.Backend.WEB)!!
+        delay(40)
+        timer.begin(PlaybackLatency.Control.PREVIOUS)
+        delay(12)
+        val second = timer.dispatch(PlaybackLatency.Backend.NATIVE)!!
+        delay(100)
+        assertEquals(null, timer.finish(first, PlaybackLatency.Backend.WEB))
+        assertEquals(null, timer.finish(second, PlaybackLatency.Backend.WEB))
+        assertEquals("Playback timing native previous: dispatch=12 ms, start=112 ms", timer.finish(second, PlaybackLatency.Backend.NATIVE))
+        assertEquals(null, timer.finish(second, PlaybackLatency.Backend.NATIVE))
     }
 }

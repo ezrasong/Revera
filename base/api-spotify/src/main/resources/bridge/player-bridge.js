@@ -489,7 +489,14 @@
     },
     // Loads the song after this one now (its file, first segment and license), as the page
     // itself does only 10 s before the end: a skip then starts that much sooner. -> the result.
-    'player.preloadNext': async () => {
+    'player.preloadNext': async a => {
+      const local = await localPlayer();
+      const el = local && local._player;
+      if (!(el instanceof HTMLMediaElement) || el.paused || el.ended || el.error || !(await activeDevice())) return false;
+      const state = need().player.getState();
+      const next = state?.nextItems?.[0];
+      if (state?.isPaused || state?.isBuffering || !state?.item || isAd(state.item) || !next || isAd(next) ||
+          state.item.uri !== a.current || next.uri !== a.next) return false;
       const sdk = need().resolve('PlayerSDK');
       const lp = sdk && sdk.harmony && sdk.harmony._streamer && sdk.harmony._streamer._listPlayer;
       if (!lp || typeof lp._preloadUpcomingTrack !== 'function') return null;
@@ -717,15 +724,47 @@
     },
   };
 
+  // Observe only the latest local control, independently of the command's reply.
+  // A skip needs a new item or playback instance before its moving clock counts.
+  let observation = 0;
+  const observeStart = async (token, id, before, resume) => {
+    const until = Date.now() + 8000;
+    let last, element;
+    const local = await localPlayer();
+    while (token === observation && Date.now() < until) {
+      const el = local && local._player;
+      const state = need().player.getState();
+      const changed = resume || state?.item?.uri !== before?.item?.uri ||
+        (state?.playbackId && state.playbackId !== before?.playbackId);
+      if (changed && state?.item && !isAd(state.item) && !state.isPaused && !state.isBuffering &&
+          el instanceof HTMLMediaElement && !el.paused && !el.muted && !el.ended && !el.error &&
+          !window.__mspQuiet && rawVolume(el) > SILENT) {
+        if (el === element && el.currentTime > last) {
+          post({ type: 'audioStart', id });
+          return;
+        }
+        element = el;
+        last = el.currentTime;
+      } else element = null;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+  };
+
   // Inside one of the app's own commands (see traceSkips).
   let calling = 0;
   const call = async (id, method, args) => {
     try {
       const fn = commands[method];
       if (!fn) throw new Error(`unknown method ${method}`);
-      let pending;
+      let pending, before;
+      const timing = args?.timingId;
+      if (Number.isInteger(timing)) {
+        try { before = need().player.getState(); } catch (_) {}
+      }
+      if (['player.play', 'player.next', 'player.previous', 'player.resume', 'player.pause', 'queue.skipTo'].includes(method)) observation++;
       calling++;
       try { pending = fn(args || {}); } finally { calling--; }
+      if (Number.isInteger(timing)) observeStart(observation, timing, before, method === 'player.resume').catch(() => {});
       const value = await pending;
       const out = value === undefined ? null : value;
       post({ type: 'result', id, ok: true, value: out });
