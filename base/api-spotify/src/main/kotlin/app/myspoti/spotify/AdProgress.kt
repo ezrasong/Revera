@@ -1,22 +1,31 @@
 package app.myspoti.spotify
 
-/** Repeated state notifications can describe the same stuck ad. Only the audio clock
- * proves progress. A missing element needs a longer grace period during a page change. */
+/** Measure the local media clock independently of repeated Connect state pushes.
+ * Confirm a terminal media error on a second sample so a track switch can finish. */
 internal class AdProgress {
     private var observedSince: Long? = null
     private var lastTime: Double? = null
+    private var failedSince: Long? = null
     private var lastRepair: Long? = null
 
     fun reset() {
         observedSince = null
         lastTime = null
+        failedSince = null
     }
 
-    fun stalled(now: Long, time: Double?): Boolean {
-        if (observedSince == null || (time != null && time != lastTime)) observedSince = now
+    fun stalled(now: Long, time: Double?, failed: Boolean = false): Boolean {
+        val moved = time != null && time != lastTime
+        if (observedSince == null || moved) observedSince = now
         if (time != null) lastTime = time
-        val wait = if (lastTime == null) SpotifyPlayer.AD_FLAG_MAX_MS else 20_000L
-        if (now - (observedSince ?: now) < wait) return false
+        failedSince = when {
+            !failed -> null
+            moved -> now
+            else -> failedSince ?: now
+        }
+        val confirmedError = failedSince?.let { now - it >= 1_000L } == true
+        val grace = if (lastTime == null) 12_000L else 8_000L
+        if (!confirmedError && now - (observedSince ?: now) < grace) return false
         if (lastRepair?.let { now - it < 120_000L } == true) return false
         lastRepair = now
         reset()

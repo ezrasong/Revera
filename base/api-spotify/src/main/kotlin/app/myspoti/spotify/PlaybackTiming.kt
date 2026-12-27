@@ -53,7 +53,7 @@ internal const val HAVE_FUTURE_DATA = 3
 internal const val NETWORK_LOADING = 2
 
 /** The next song is preloaded once the current one has played that long. */
-internal const val PRELOAD_AFTER_MS = 2_000L
+internal const val PRELOAD_AFTER_MS = 300L
 /** Licence answers of each page logged with what they were for (see [onLicence]). */
 internal const val PAGE_LICENCES_LOGGED = 3
 /** Licences refused within [LICENCE_REFUSALS_MS] that stop playback (see [LicenceRefusals]). */
@@ -72,13 +72,8 @@ internal const val LICENCE_SERVER_ERRORS_MS = 45_000L
 // "previous" that restarts the song stayed paused); the bridge keeps a floor.
 internal val FADE_OUT_STEPS: List<Double> = (1..13).map { Math.pow(10.0, -40.0 * it / 13 / 20) } + 0.002
 internal const val FADE_OUT_STEP_MS = 16L
-/**
- * The way back on the next song, from its first sound: only enough not to click, it is
- * the song's start.
- */
-internal const val SKIP_RISE_MS = 80L
 /** Max wait for track-change state before restoring volume after a normal skip. */
-internal const val QUICK_SKIP_RESTORE_MAX_MS = 500L
+internal const val QUICK_SKIP_RESTORE_MAX_MS = 180L
 /** A crossfade already below this share of the target level has nothing left to fade before a skip. */
 internal const val SKIP_HOLD_LEVEL = 0.1
 /** The volume guard keeps off this much longer after a ramp of ours, for a media read taken during it. */
@@ -130,7 +125,7 @@ internal const val PICK_REPLAY_MS = 120_000L
 /** How long a resume waits for a page that went silent while paused before loading it again. */
 internal const val RESUME_PING_MS = 1_500L
 /** A resumed song rises from silence to its level in this long, along the ear's curve. */
-internal const val RISE_MS = 500L
+internal const val RISE_MS = 65L
 /** How long the rise waits for sound before the level simply comes back. */
 internal const val RISE_WAIT_MS = 4_000L
 /** A skip held by an ad or a reload is given this long to end before the watch judges it. */

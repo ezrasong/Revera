@@ -93,9 +93,9 @@ object SongPlayer {
     /** A timed sleep timer lowers the volume over its last seconds. */
     private const val SLEEP_FADE_MS = 15_000L
     /** "Next" taps closer than this are sent as one jump. */
-    private const val SKIP_BURST_MS = 120L
+    private const val SKIP_BURST_MS = 65L
     /** Skip commands are at least this far apart; taps in between add up (see [next]). */
-    private const val MIN_SKIP_GAP_MS = 180L
+    private const val MIN_SKIP_GAP_MS = 100L
     /** An ad break shorter than this is never shown (see the adPlaying collector). */
     private const val AD_SHOW_AFTER_MS = 2_000L
     /** After a local file starts, engine states this recent still predate the pause. */

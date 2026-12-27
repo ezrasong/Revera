@@ -22,11 +22,13 @@ class AdFlagTest {
         /** What the page answers to "player.state": the song it really plays. */
         @Volatile var pageState = "null"
         var media = "null"
+        val plays = mutableListOf<String>()
         override suspend fun evaluate(script: String) {
             val m = Regex("""Myspoti\.call\((\d+), "([^"]+)", (.*)\)\.catch""", RegexOption.DOT_MATCHES_ALL).find(script) ?: return
             val value = when (m.groupValues[2]) {
                 "player.state" -> pageState
                 "media.state" -> media
+                "player.play" -> { plays += m.groupValues[3]; "null" }
                 else -> "null"
             }
             messages.emit("""{"type":"result","id":${m.groupValues[1]},"ok":true,"value":$value}""")
@@ -121,5 +123,75 @@ class AdFlagTest {
         host.pageState = stateOf(track("C"))
         waitFor("remote ad end", ms = 12_000) { !player.adPlaying.value }
         assertEquals("spotify:track:C", player.state.value?.item?.uri)
+    }
+
+    @Test fun brokenMediaAndEmptyPushRecoverWithoutWaitingForTheMissingAdEnd() = time.test {
+        var reloads = 0
+        player.reloadHost = { reloads++ }
+        host.media = """{"paused":true,"active":true,"time":0,"error":"3:decode"}"""
+        host.pageState = stateOf(ad)
+        host.post("""{"type":"ready"}""")
+        waitFor("page ready") { bridge.ready.value }
+        host.post("""{"type":"state","state":${stateOf(track("A"))}}""")
+        host.post("""{"type":"state","state":${stateOf(ad)}}""")
+        waitFor("ad flag") { player.adPlaying.value }
+        host.post("""{"type":"state","state":${stateOf("null")}}""")
+        delay(200)
+        assertEquals(true, player.adPlaying.value)
+        waitFor("recover broken ad", 4_000) { reloads == 1 }
+        delay(4_000)
+        assertEquals(1, reloads)
+    }
+
+    @Test fun aMissingElementRecoversButAnExplicitPausePreventsRecovery() = time.test {
+        var reloads = 0
+        player.reloadHost = { reloads++ }
+        host.pageState = stateOf(ad)
+        host.post("""{"type":"ready"}""")
+        waitFor("page ready") { bridge.ready.value }
+        host.post("""{"type":"state","state":${stateOf(ad)}}""")
+        waitFor("ad flag") { player.adPlaying.value }
+        player.pause()
+        delay(16_000)
+        assertEquals(0, reloads)
+        player.resume()
+        waitFor("missing audio recovered", 16_000) { reloads == 1 }
+    }
+
+    @Test fun transientMediaErrorsDoNotStealTheNextTrack() = time.test {
+        var reloads = 0
+        player.reloadHost = { reloads++ }
+        host.media = """{"paused":true,"active":true,"time":29,"ended":true}"""
+        host.post("""{"type":"ready"}""")
+        waitFor("page ready") { bridge.ready.value }
+        host.post("""{"type":"state","state":${stateOf(ad)}}""")
+        waitFor("ad flag") { player.adPlaying.value }
+        delay(500)
+        host.media = """{"paused":false,"active":true,"time":1}"""
+        host.post("""{"type":"state","state":${stateOf(track("B"))}}""")
+        delay(3_000)
+        assertEquals("spotify:track:B", player.state.value?.item?.uri)
+        assertEquals(0, reloads)
+    }
+
+    @Test fun brokenFirstAdReplaysTheBareTrackOnlyOnTheReplacementPage() = time.test {
+        var reloads = 0
+        player.reloadHost = {
+            reloads++
+            bridge.pageGone()
+            host.media = """{"paused":false,"time":1,"active":true}"""
+            host.post("""{"type":"ready"}""")
+        }
+        host.post("""{"type":"ready"}""")
+        waitFor("page ready") { bridge.ready.value }
+        player.play("spotify:track:first")
+        host.media = """{"paused":true,"active":true,"time":0,"error":"2:network"}"""
+        host.post("""{"type":"state","state":${stateOf(ad)}}""")
+        waitFor("first track restored", 5_000) { host.plays.size == 2 }
+        assertEquals(1, reloads)
+        assertEquals(host.plays.first(), host.plays.last())
+        host.post("""{"type":"state","state":${stateOf(track("first"))}}""")
+        delay(2_000)
+        assertEquals(2, host.plays.size)
     }
 }

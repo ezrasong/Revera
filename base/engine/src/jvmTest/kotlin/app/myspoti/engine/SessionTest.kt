@@ -587,6 +587,7 @@ class SessionTest {
         repeat(4) { rig.engine.handleDealerFrame(adOnly); runCurrent() }
         assertEquals(null, rig.player.loaded)
         repeat(4) { rig.engine.handleDealerFrame(frame); runCurrent() }
+        assertFalse(rig.engine.waitingForMusic)
         val commands = rig.http.requests.filter { "/player/command/" in it.url }.map { rig.http.json(it).str("command", "endpoint") }
         assertEquals(listOf("skip_next"), commands)
         assertTrue(rig.player.loaded?.trackUri != null)
@@ -600,7 +601,8 @@ class SessionTest {
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { rig.engine.events.collect { events += it } }
         rig.start()
         rig.engine.handleDealerFrame(rig.replaceState(2, paused = false).replace("\"content_type\":\"TRACK\"", "\"content_type\":\"AD\""))
-        advanceTimeBy(12_000)
+        assertTrue(rig.engine.waitingForMusic)
+        advanceTimeBy(3_000)
         assertEquals(1, events.filterIsInstance<EngineEvent.Failure>().count { it.message.startsWith("ad stalled") })
         assertEquals(1, rig.http.count("/player/command/"))
     }
@@ -614,6 +616,7 @@ class SessionTest {
         rig.engine.handleDealerFrame(rig.replaceState(2, paused = false).replace("\"content_type\":\"TRACK\"", "\"content_type\":\"AD\""))
         runCurrent()
         rig.engine.handleDealerFrame(rig.clearState())
+        assertFalse(rig.engine.waitingForMusic)
         advanceTimeBy(12_000)
         assertTrue(rig.engine.playsElsewhere.value)
         assertFalse(events.any { it is EngineEvent.Failure && "ad stalled" in it.message })

@@ -743,7 +743,9 @@ class NativeEngine(
 
     /** [track] comes from the same state machine as [state]: a PUT answer in between may renumber tracks. */
     private class PendingAd(val uri: String, var paused: Boolean)
-    private var pendingAd: PendingAd? = null
+    @Volatile private var pendingAd: PendingAd? = null
+    /** The ad transition owns recovery until it loads music or the session moves away. */
+    val waitingForMusic: Boolean get() = pendingAd != null && current == null
     private var adWatch: Job? = null
     private var adCommand: Job? = null
 
@@ -758,7 +760,7 @@ class NativeEngine(
     // Arm this on the first frame. A successful command may never get a second dealer frame.
     private fun watchAd(ad: PendingAd, previousPosition: Long?) {
         adWatch = scope.launch {
-            for (wait in listOf(2_000L, 4_000L)) {
+            for (wait in listOf(350L, 2_250L)) {
                 delay(wait)
                 lock.withLock {
                     if (pendingAd !== ad || current != null) return@launch
@@ -800,15 +802,11 @@ class NativeEngine(
                 return
             }
             takeLookahead()
-            current = null
-            try {
-                player.stop()
-            } finally {
-                if (acknowledgeAtMs != null) ackCommand(acknowledgeAtMs)
-                finalizeOutgoing(outgoing, state.id)
-            }
             val ad = PendingAd(track.metadata.uri, paused)
             pendingAd = ad
+            current = null
+            // Arm the handoff before acknowledging the old command. A failed
+            // report must not leave the player stopped with no recovery job.
             emit(EngineEvent.AdBreak(ad.uri, track.metadata.duration))
             watchAd(ad, previousPosition)
             adCommand = scope.launch {
@@ -818,6 +816,15 @@ class NativeEngine(
                     throw e
                 } catch (_: Exception) {
                     // The watchdog still checks the server queue and reports a bounded failure.
+                }
+            }
+            try {
+                player.stop()
+            } finally {
+                try {
+                    if (acknowledgeAtMs != null) ackCommand(acknowledgeAtMs)
+                } finally {
+                    finalizeOutgoing(outgoing, state.id)
                 }
             }
             return

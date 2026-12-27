@@ -545,7 +545,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
     }
 
     private fun skipStuck(from: String, at: Long): Boolean {
-        if (!on || commandAtMs != at || skipInFlight || lastPauseAt >= at || mirrors || engine?.remoteOwner() == true) return false
+        if (!on || commandAtMs != at || skipInFlight || lastPauseAt >= at || mirrors || engine?.waitingForMusic == true || engine?.remoteOwner() == true) return false
         val now = engine?.now?.value ?: return true
         return now.uri == from
     }
@@ -686,15 +686,18 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                 // every skip after that does nothing. The page plays Spotify's ad as it comes and the
                 // songs after it: it takes over now, and plays the next song.
                 if (ev is EngineEvent.Failure && ev.message.startsWith("ad stalled")) {
-                    if (e.playsElsewhere.value) return@collect
+                    if (!e.waitingForMusic || e.remoteOwner()) return@collect
+                    skipWatch?.cancel()
                     val request = recovery.current()
                     val advance = adStallAdvances(mirrors, LocalPlayer.active.value)
                     setAside(ev.message)
                     if (request != null && advance) {
                         request.launch {
-                            kotlinx.coroutines.delay(800)
+                            // The WebView can take over as soon as the old renderer detaches.
+                            _current.first { it !== e }
                             SongPlayer.playColdStepFromNative(forward = true) {
-                                request.isActive && !LocalPlayer.active.value && !MyspotiRuntime.spotify.player.remoteControl
+                                request.isActive && engine == null && !LocalPlayer.active.value &&
+                                    SongPlayer.chosenRemoteId == null && !MyspotiRuntime.spotify.player.remoteControl
                             }
                         }
                     } else if (request != null) {

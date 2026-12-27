@@ -93,18 +93,27 @@ class ControlLatencyTest {
         host.release("media.ramp")
     }
 
-    @Test fun `non-crossfade next awaits ramp reply with timeout bound and sends command`() = time.test {
-        host.block("media.ramp")
+    @Test fun nextAndPickDoNotWaitForTheRampReply() = time.test {
         playing()
-        val skipping = async { player.next() }
-        delay(SpotifyPlayer.QUICK_SKIP_FADE_MS)
-        assertEquals(1, called("media.ramp"))
-        assertEquals(0, called("media.rise"))
-        assertEquals(0, called("player.next"), "next should wait for ramp completion while within timeout")
-        delay(SpotifyPlayer.QUICK_SKIP_TAIL_MS + SpotifyPlayer.QUICK_SKIP_AWAIT_GRACE_MS + 20)
-        assertEquals(1, called("player.next"), "next should proceed after await timeout: ${host.calls.map { it.first }}")
-        skipping.await()
+        host.block("media.ramp")
+        val now = time.now()
+        player.next()
+        player.play("spotify:playlist:C", trackUri = "spotify:track:B")
+        assertEquals(2, called("media.ramp"))
+        assertEquals(now, host.calls.single { it.first == "player.next" }.third)
+        assertEquals(now, host.calls.single { it.first == "player.play" }.third)
         host.release("media.ramp")
+    }
+
+    @Test fun newTrackIsAudibleEvenWhenTheSkipReplyIsLate() = time.test {
+        playing()
+        host.block("player.next")
+        val skipping = async { player.next() }
+        time.waitFor("skip sent", 100) { called("player.next") == 1 }
+        host.post("""{"type":"state","state":{"track":${track("B")},"isPaused":false,"positionMs":0,"timestamp":${time.now()},"restrictions":{}}}""")
+        time.waitFor("volume restored", 100) { called("media.volume") == 1 }
+        host.release("player.next")
+        skipping.await()
     }
 
     @Test fun `next during a crossfade is sent after its hold while the ramp answer is still pending`() = time.test {
@@ -123,7 +132,7 @@ class ControlLatencyTest {
         host.release("media.ramp")
     }
 
-    @Test fun `non-crossfade next sends command after ramp completes then restores level on track change`() = time.test {
+    @Test fun `non-crossfade next restores level on track change`() = time.test {
         playing()
         val skipping = async { player.next() }
         skipping.await()
@@ -203,15 +212,15 @@ class ControlLatencyTest {
         assertEquals(0, called("player.seek"))
     }
 
-    @Test fun bothSkipDirectionsBoundTheWaitForAHungRampTo60ms() = time.test {
+    @Test fun bothSkipDirectionsDispatchImmediatelyDespiteAHungRamp() = time.test {
         playing()
         host.block("media.ramp")
         val before = time.now()
         player.next()
-        assertTrue(time.now() - before <= 60L)
+        assertEquals(before, time.now())
         val next = time.now()
         player.previous()
-        assertTrue(time.now() - next <= 60L)
+        assertEquals(next, time.now())
         host.release("media.ramp")
     }
 
