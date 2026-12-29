@@ -302,4 +302,66 @@ class ControlLatencyTest {
         assertEquals(1, called("player.previous"))
         assertEquals(0, called("player.play"))
     }
+
+    private suspend fun pausedAt(name: String, position: Long) {
+        host.post("""{"type":"ready"}""")
+        time.waitFor("page ready", 1_000) { bridge.ready.value }
+        host.post("""{"type":"state","state":{"track":${track(name)},"next":${track("C")},"isPaused":true,"positionMs":$position,"timestamp":${time.now()},"restrictions":{}}}""")
+        time.waitFor("paused selection", 1_000) { player.state.value?.isPaused == true }
+    }
+
+    private val bookmark = ResumePoint("spotify:track:A", "spotify:playlist:C", 42_000, 200_000)
+
+    @Test fun samePausedTrackResumesOnceWithoutReplacingTheQueue() = time.test {
+        pausedAt("A", 42_000)
+        player.resumeAt(bookmark)
+        delay(500)
+        assertEquals(1, called("player.resume"))
+        assertEquals(0, called("player.play"))
+        assertEquals(0, called("player.next"))
+    }
+
+    @Test fun stalePausedTrackRestoresTheSelectionAtTheSavedPosition() = time.test {
+        pausedAt("B", 0)
+        player.resumeAt(bookmark)
+        delay(500)
+        val play = host.calls.single { it.first == "player.play" }.second
+        assertTrue("spotify:track:A" in play && "spotify:playlist:C" in play && "42000" in play, play)
+        assertEquals(0, called("player.resume"))
+        assertEquals(0, called("player.next"))
+    }
+
+    @Test fun remoteResumeNeverReplacesTheRemoteQueueWithTheLocalBookmark() = time.test {
+        pausedAt("B", 0)
+        player.remoteControl = true
+        player.resumeAt(bookmark)
+        delay(500)
+        assertEquals(0, called("player.play"))
+        assertEquals(1, called("player.resume"))
+    }
+
+    @Test fun pausedSnapshotAtEndIsNotAStallOnStartup() = time.test {
+        pausedAt("A", 200_000)
+        delay(45_000)
+        assertEquals(0, called("player.next") + called("player.play") + called("player.resume"))
+    }
+
+    @Test fun coldResumeUsesTheSavedTrackWithoutSeekingToEof() = time.test {
+        host.post("""{"type":"ready"}""")
+        time.waitFor("page ready", 1_000) { bridge.ready.value }
+        val point = ResumePoint("spotify:track:A", "spotify:playlist:C", 200_000, 200_000, "queue")
+        assertEquals(0L, point.positionMs)
+        player.resumeAt(point)
+        val play = host.calls.single { it.first == "player.play" }.second
+        assertTrue("spotify:track:A" in play && "spotify:playlist:C" !in play, play)
+        assertEquals(0, called("player.resume"))
+    }
+
+    @Test fun aStaleEndOffsetCannotTurnResumeIntoNext() = time.test {
+        pausedAt("A", 200_000)
+        player.resumeAt(ResumePoint("spotify:track:A", "spotify:playlist:C", 198_500, 200_000))
+        val play = host.calls.single { it.first == "player.play" }.second
+        assertTrue("198500" in play && "spotify:track:A" in play, play)
+        assertEquals(0, called("player.resume") + called("player.next"))
+    }
 }

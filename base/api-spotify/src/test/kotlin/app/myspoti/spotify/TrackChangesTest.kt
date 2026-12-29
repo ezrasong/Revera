@@ -68,6 +68,7 @@ class TrackChangesTest {
         assertFalse(c.used(1_000, "x", target = "t"))
         assertFalse(c.used(1_000, "t", target = "t"))
         assertTrue(c.used(1_000, "y", target = "t"))
+        assertTrue(c.used(1_000, "t", target = "t"))
     }
 
     // The 30/10 log (kekstar63): a play, then the page moving on every second, licences refused.

@@ -381,4 +381,19 @@ class SpotifyPlayerCharacterizationTest {
         assertTrue(list.first { it.id == "stale-own" }.local)
         assertFalse(list.first { it.id == "remote-pc" }.local)
     }
+
+    @Test fun oneTapCannotMaskARapidCycleOfFailedTracks() = time.test {
+        host.post("""{"type":"ready"}""")
+        waitFor("page ready") { bridge.ready.value }
+        host.post(state(track("A")))
+        waitFor("initial track") { player.state.value?.item?.uri == "spotify:track:A" }
+        player.noteUserAction()
+        for (name in listOf("B", "A", "B", "A")) {
+            delay(400)
+            host.post(state(track(name)))
+            waitFor("track $name") { player.state.value?.item?.uri == "spotify:track:$name" }
+        }
+        waitFor("stop cycle", 1_500) { sent("player.pause").isNotEmpty() }
+        assertEquals(1, sent("player.pause").size)
+    }
 }

@@ -627,8 +627,9 @@ class NativeEngine(
         _playsElsewhere.value = false
         val state = sm.states[index]
         val paused = cmd.stateRef.paused
-        val seekTo = cmd.seekTo?.toLong()
         val cur = current
+        val resuming = !paused && cur?.wantPaused == true && pendingCommands.firstOrNull { it.unlocks }?.type == "resume"
+        val seekTo = cmd.seekTo?.toLong()?.takeUnless { resuming && cur?.stateId == state.id }
         if (cur == null || cur.stateId != state.id) {
             val track = sm.tracks.getOrNull(state.track) ?: run {
                 ackCommand()
@@ -636,7 +637,7 @@ class NativeEngine(
             }
             val outgoing = cur?.let { OutgoingPlayback(it, machine?.id, player.metrics(), env.nowMs(), licences.lastLicenceLatencyMs) }
             val prevTrack = cur?.track ?: lastSkippedFromTrack
-            val stepCmd = lastCommandEndpoint.takeIf { it == "skip_next" || it == "skip_prev" }
+            val stepCmd = lastCommandEndpoint.takeIf { (it == "skip_next" || it == "skip_prev") && pendingCommands.any { cmd -> cmd.type == it } }
             if (stepCmd != null &&
                 duplicateSkipsInRow < 3 &&
                 state.trackProvider != "queue" &&
@@ -673,7 +674,7 @@ class NativeEngine(
             val duration = track.metadata.duration
             val previous = cur?.takeIf { it.track.metadata.uri == track.metadata.uri }?.lastPosition
             val initial = state.initialPlaybackPosition ?: 0L
-            val requested = seekTo ?: initial
+            val requested = previous?.takeIf { resuming } ?: seekTo ?: initial
             // A corrupt server resume offset must not seek to EOF and skip the song.
             val start = safeLoadPosition(requested, duration, previous)
             if (start != requested) emit(EngineEvent.Failure("invalid load position $requested ms for $duration ms; using $start ms"))

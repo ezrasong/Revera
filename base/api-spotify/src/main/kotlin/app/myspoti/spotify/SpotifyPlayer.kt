@@ -921,6 +921,8 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
      */
     private suspend fun watchStalls() {
         var terminalSince = 0L
+        var observedMovement = moveSequence.get()
+        var playingUri: Uri? = null
         val adProgress = AdProgress()
         var observedBreak: Long? = null
         suspend fun checkAd(now: Long, media: Media?, frozen: Boolean = false) {
@@ -1088,6 +1090,8 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             // device's and left silent for 1 h 40 while the phone was the one playing).
             // The native engine too: its own player repairs its songs, never the page.
             if (remoteControl || (remoteActive && pageDeviceJoined()) || engineHolds()) {
+                playingUri = null
+                terminalSince = 0L
                 if (recovery.state.cause != null) { recovery.reset(); publish() }
                 silentSince = 0L
                 notStalled()
@@ -1120,7 +1124,14 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
                 stillSince != 0L && (waiting || now - stillSince >= WATCH_TICK_MS)
             val silentThreshold = if (media != null && isActivelyBuffering(media.readyState, media.networkState, media.paused, media.error, media.keyWaits)) BUFFERING_STALL_MS else SILENT_MS
             val silent = silentSince != 0L && now - silentSince >= silentThreshold
-            val reason = s?.takeUnless { it.isBuffering }?.let { stallOf(it, now, pausedByUser) }
+            if (movement != observedMovement || pausedByUser || remoteActive) {
+                observedMovement = movement
+                playingUri = null
+                terminalSince = 0L
+            }
+            if (playingHere && !pausedByUser && !remoteActive) playingUri = track
+            val reason = s?.takeUnless { it.isBuffering || (it.isPaused && it.item?.uri != playingUri) }
+                ?.let { stallOf(it, now, pausedByUser) }
             // A song heard again: a reload for a stale token may be tried again from the first gap.
             if (playingHere && moved) { authReloads = 0; refusedStands = false }
             if (pausedByUser) continue
@@ -1448,7 +1459,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             return
         }
         val ctx = s.contextUri
-        val onward = onwardItem(s, nextUp ?: _queue.value?.nextUp.orEmpty())
+        val onward = onwardItem(s, nextUp ?: _queue.value?.takeIf { it.current?.uri == s.item?.uri }?.nextUp.orEmpty())
         val target = onward?.uri
         // A song autoplay brought is not in the list the page names: a new play of the list would start it over (#135).
         val fromAutoplay = onward?.provider == "autoplay"
@@ -1465,14 +1476,8 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             ctx != null && target != null -> playNow(ctx, trackUri = target, order = station ?: lastOrder?.takeIf { it.first == ctx }?.second,
                 keepsOrder = station == null, origin = "play on")
             target != null -> command("player.next", movement = movement)
-            // Nothing after it: a song is started again (the page's own end-of-context behaviour);
-            // an episode is left finished rather than replayed from the start. Not a song autoplay
-            // brought or a station's: its list would start over (#135), the page goes on itself.
-            ctx != null && s.item?.kind == ItemKind.TRACK && RepeatRules.replayList(s) == null -> {
-                bridge.logger?.invoke("play on: nothing after ${s.item?.name} (autoplay or a station), the page's next asked for")
-                command("player.next", movement = movement)
-            }
-            ctx != null && s.item?.kind == ItemKind.TRACK -> playNow(ctx, trackUri = s.item?.uri, origin = "play on")
+            // Never replay the exhausted tail as recovery. The page owns repeat and autoplay.
+            ctx != null && s.item?.kind == ItemKind.TRACK -> command("player.next", movement = movement)
         }
     }
 
@@ -1516,21 +1521,24 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         val now = clock()
         val played = old.positionAt(now)
         val play = lastPlay
-        val commandAt = maxOf(userMoveAt, play?.third ?: 0L)
+        val commandAt = maxOf(userMoveAt, play?.third ?: 0L, appUserActedAt)
         // The song a play asked for; a skip (newer than the last play) names none.
-        val target = play?.takeIf { it.third >= userMoveAt }?.second
+        val target = play?.takeIf { it.third == commandAt }?.second
         val used = commandsExplained.used(commandAt, to.uri, target)
-        val measured = TrackChanges.cause(played, from.durationMs, now - commandAt, adJustEnded, crossfadeArmed, commandUsed = used)
-        val cause = if (measured == TrackChanges.Cause.OWN && now - appUserActedAt in 0..TrackChanges.COMMAND_MS) TrackChanges.Cause.COMMAND else measured
+        val cause = TrackChanges.cause(played, from.durationMs, now - commandAt, adJustEnded, crossfadeArmed, commandUsed = used)
         val list = if (old.contextUri == s.contextUri) "in ${s.contextUri}" else "${old.contextUri} -> ${s.contextUri}"
         bridge.logger?.invoke("track change: ${from.name} -> ${to.name} (${cause.text}, left at ${TrackChanges.clock(played)} of ${TrackChanges.clock(from.durationMs)}, $list${if (playbackHeld()) ", playback held" else ""}${if (mirrored) ", mirroring" else ""})")
         // The page only mirrors a song of an extension (heard from the phone's own player): pausing
         // it would not stop what the user hears, and the mirror sends its song again.
-        if (playbackHeld() || licenceRefusedHold || mirrored) { skipChain.reset(); return }
+        if (playbackHeld() || licenceRefusedHold || mirrored || remoteControl || s.isPaused || pausedByUser) { skipChain.reset(); return }
         if (skipChain.record(cause, played, now)) {
             bridge.logger?.invoke("skip chain: the page moved on by itself three times in a row after a few seconds each (now on ${to.name}): paused")
-            _skipChained.tryEmit(Unit)
-            scope.launch { runCatching { pause() } }
+            val movement = moveSequence.get()
+            scope.launch {
+                if (movement != moveSequence.get() || remoteActive || remoteControl || mirrored || pausedByUser) return@launch
+                _skipChained.tryEmit(Unit)
+                runCatching { pause() }
+            }
         }
     }
 
@@ -2302,13 +2310,21 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     /** The page stopped answering while paused (see the watcher): checked before the next resume. */
     @Volatile private var pageSuspect = false
 
-    override suspend fun resume() {
+    override suspend fun resume() = resumeAt(null)
+
+    suspend fun resumeAt(point: ResumePoint?) {
         userPlays()
+        lastPlayRefusable = false
         // The user's pick around an ad they paused during: played now, in one play (held by
         // [playAsked] if an ad or a reload is still on), not the song before the ad.
-        val pick = pickAfterPause?.takeIf { pausedByUser }
+        val wasPaused = pausedByUser
+        val pick = pickAfterPause?.takeIf { wasPaused }
         pausedByUser = false
-        outside()?.let { a -> a.resume(); return }
+        val local = point?.takeUnless { remoteActive || remoteControl || mirrored || _adPlaying.value || inJamSession() || pick != null }
+        outside()?.let { a ->
+            if (local == null) a.resume() else a.resumeAt(local)
+            return
+        }
         pickAfterPause = null
         if (pick != null) {
             val now = _state.value
@@ -2320,10 +2336,15 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
                 return
             }
         }
+        val loaded = _state.value
+        if (local != null && local.needsRestore(loaded?.item?.uri, loaded?.positionMs ?: 0, wasPaused || loaded?.isPaused != false)) {
+            val order = lastOrder?.takeIf { it.first == local.context && local.uri in it.second }?.second
+            playNow(local.context, local.track, positionMs = local.positionMs, order = order, origin = "resume selection")
+            return
+        }
         resumePage()
     }
 
-    /** [resume] without counting as the user's play (a restore after a reload, the end of an ad). */
     private suspend fun resumePage() {
         if (pausedByUser) return
         val movement = moveSequence.get()

@@ -33,6 +33,7 @@ interface AccountAudio {
     suspend fun play(contextUri: String, trackUri: String?, index: Int?, positionMs: Long?, order: List<String>?, shuffle: Boolean? = null)
     suspend fun pause()
     suspend fun resume()
+    suspend fun resumeAt(point: ResumePoint) = resume()
     suspend fun seek(positionMs: Long)
     suspend fun next()
     suspend fun previous()

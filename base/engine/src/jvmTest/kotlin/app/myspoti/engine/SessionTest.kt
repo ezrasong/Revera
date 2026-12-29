@@ -1100,4 +1100,14 @@ class SessionTest {
         scope.testScheduler.runCurrent()
         return rig
     }
+
+    @Test fun resume_ack_does_not_seek_past_the_pause_position() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.start()
+        rig.engine.handleDealerFrame(rig.replaceState(2, paused = true, seekTo = 60_271))
+        rig.engine.resume()
+        rig.engine.handleDealerFrame(rig.replaceState(2, paused = false, seekTo = 149_990))
+        assertEquals(2, rig.player.calls.size)
+        assertEquals("resume", rig.player.calls.last())
+    }
 }

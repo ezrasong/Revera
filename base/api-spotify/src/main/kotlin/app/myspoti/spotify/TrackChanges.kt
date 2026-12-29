@@ -34,13 +34,16 @@ internal object TrackChanges {
      */
     class Commands {
         private var usedAt = Long.MIN_VALUE
+        private var reachedTarget = false
 
         /**
          * A change onto [to] after the command sent at [commandAt] ([target]: the song a play asked
          * for, null for a skip): true when that command already explained an earlier change.
          */
         fun used(commandAt: Long, to: String, target: String?): Boolean {
-            val used = usedAt == commandAt && to != target
+            if (usedAt != commandAt) reachedTarget = false
+            val used = usedAt == commandAt && (to != target || reachedTarget)
+            if (to == target) reachedTarget = true
             usedAt = commandAt
             return used
         }
