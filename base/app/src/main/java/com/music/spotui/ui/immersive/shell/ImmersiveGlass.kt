@@ -251,13 +251,10 @@ internal fun Modifier.immersiveLiquidGlass(
             val minDp = size.minDimension / k / density
             val depth = ((minDp - THIN_DP) / (LARGE_DP - THIN_DP)).coerceIn(0f, 1f)
             val blurPx = mix(3.5f, 14f, depth) * density * k
+            // Always run the Gaussian blur pass before lens refraction/dispersion
+            // (multipass blur -> refract -> disperse prevents sharp RGB ghost fringes).
+            blur(blurPx)
             if (bend) {
-                // Thin bars/pills fold their light blur into the lens shader (1 pass instead of 3-4 FBOs);
-                // large sheets keep the deeper chained Gaussian blur so dense text stays legible.
-                val inlineBlur = shouldUseInlineLensBlur(depth)
-                if (!inlineBlur) {
-                    blur(blurPx)
-                }
                 val bulge = 1f + PRESS_BULGE * (press?.invoke() ?: 0f)
                 val height = mix((minDp * 0.42f).coerceAtMost(22f), 30f, depth)
                 val amount = height * mix(1.7f, 1.2f, depth) * bulge
@@ -269,10 +266,9 @@ internal fun Modifier.immersiveLiquidGlass(
                     chromaticAberration = true,
                     brightness = GLASS_BRIGHTNESS,
                     saturation = GLASS_SATURATION,
-                    blurRadius = if (inlineBlur) blurPx * INLINE_BLUR_SPREAD else 0f,
+                    blurRadius = 0f,
                 )
             } else {
-                blur(blurPx)
                 colorFilter(GlassColorFilter)
             }
         }

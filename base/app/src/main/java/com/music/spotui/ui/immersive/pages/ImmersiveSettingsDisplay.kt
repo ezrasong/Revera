@@ -56,7 +56,6 @@ import com.music.spotui.data.preferences.isCanvasWifiOnly
 import com.music.spotui.data.preferences.setCanvasWifiOnly
 import com.music.spotui.ui.components.HeaderFontControls
 import com.music.spotui.ui.components.ImmersiveLiquidGlassRow
-import com.music.spotui.ui.components.ImmersiveLiteGlassRow
 import com.music.spotui.ui.components.themeValue
 import com.music.spotui.ui.components.wallpaperValue
 import com.music.spotui.ui.immersive.Immersive
@@ -119,7 +118,6 @@ internal fun DisplayPage(open: (SettingsPage) -> Unit, back: () -> Unit) {
             }
             if (look == Look.IMMERSIVE) {
                 row { ImmersiveLiquidGlassRow() }
-                row { ImmersiveLiteGlassRow() }
             }
             row {
                 ImmersiveSwitchRow(

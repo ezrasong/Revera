@@ -195,29 +195,53 @@ half4 main(float2 coord) {
     float2 refractedDelta = d * grad;
     float2 refractedCoord = coord + refractedDelta;
     float dispersionIntensity = (centeredCoord.x * centeredCoord.y) * dispersionScale;
-    float2 dispersedCoord = refractedDelta * dispersionIntensity;
+    float2 dispersedCoord = refractedDelta * (dispersionIntensity * 0.45);
+    float dispLen2 = dot(dispersedCoord, dispersedCoord);
 
-    if (dot(dispersedCoord, dispersedCoord) < 1e-4) {
+    if (dispLen2 < 1e-4) {
         return applyColorControls(sampleBackdrop(refractedCoord));
     }
 
-    if (blurRadius > 0.0) {
-        half4 base = sampleBackdrop(refractedCoord);
-        half red = content.eval(refractedCoord + dispersedCoord).r;
-        half blue = content.eval(refractedCoord - dispersedCoord).b;
-        return applyColorControls(half4(mix(base.r, red, half(0.75)), base.g, mix(base.b, blue, half(0.75)), base.a));
+    // Bound maximum channel separation so corners never explode into harsh rainbow fringes.
+    const float MAX_DISP = 6.0;
+    if (dispLen2 > MAX_DISP * MAX_DISP) {
+        dispersedCoord *= MAX_DISP * inversesqrt(dispLen2);
     }
 
+    // When inline blur is active, every dispersed channel MUST read the blurred backdrop,
+    // never raw sharp pixels (mixing blurred green with sharp red/blue causes ghost fringes).
+    if (blurRadius > 0.0) {
+        half4 base = sampleBackdrop(refractedCoord);
+        half4 redS = sampleBackdrop(refractedCoord + dispersedCoord);
+        half4 blueS = sampleBackdrop(refractedCoord - dispersedCoord);
+        half a = (redS.a + base.a + blueS.a) * half(1.0 / 3.0);
+        half4 color = half4(redS.r, base.g, blueS.b, a);
+        color.rgb = clamp(color.rgb, half3(0.0), half3(color.a));
+        return applyColorControls(color);
+    }
+
+    // Smooth 7-band spectral dispersion over the already Gaussian-blurred backdrop
+    // (mirrors liquid-glass-studio's multipass blur -> Snell-style refraction -> dispersion).
+    float2 step1 = dispersedCoord * (1.0 / 3.0);
+    float2 step2 = dispersedCoord * (2.0 / 3.0);
+
+    const half INV_3_5 = 2.0 / 7.0;
+    const half INV_7 = 1.0 / 7.0;
     const half INV_3 = 1.0 / 3.0;
+
     half4 red = content.eval(refractedCoord + dispersedCoord);
+    half4 orange = content.eval(refractedCoord + step2);
+    half4 yellow = content.eval(refractedCoord + step1);
     half4 green = content.eval(refractedCoord);
-    half4 blue = content.eval(refractedCoord - dispersedCoord);
+    half4 cyan = content.eval(refractedCoord - step1);
+    half4 blue = content.eval(refractedCoord - step2);
+    half4 purple = content.eval(refractedCoord - dispersedCoord);
 
     half4 color = half4(
-        red.r,
-        green.g,
-        blue.b,
-        (red.a + green.a + blue.a) * INV_3
+        (red.r + orange.r + yellow.r) * INV_3_5 + purple.r * INV_7,
+        (yellow.g + green.g + cyan.g) * INV_3_5 + orange.g * INV_7,
+        (cyan.b + blue.b + purple.b) * INV_3,
+        (red.a + orange.a + yellow.a + green.a + cyan.a + blue.a + purple.a) * INV_7
     );
 
     // Samples can have different alpha. Keep the reconstructed color premultiplied.

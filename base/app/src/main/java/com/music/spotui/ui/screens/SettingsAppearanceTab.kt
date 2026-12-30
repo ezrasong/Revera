@@ -62,7 +62,6 @@ import com.music.spotui.data.preferences.SolidNavBar
 import com.music.spotui.data.preferences.SongPipPref
 import com.music.spotui.data.preferences.isCanvasWifiOnly
 import com.music.spotui.data.preferences.setCanvasWifiOnly
-import com.music.spotui.ui.components.ClassicLiteGlassSetting
 import com.music.spotui.ui.components.HeaderFontControls
 import com.music.spotui.ui.theme.AppAccent
 import com.music.spotui.ui.theme.AppMuted
@@ -164,7 +163,6 @@ internal fun SettingsAppearanceTab(onOpenSub: (String) -> Unit) {
     )
     HeaderFontControls(AppText, AppMuted)
     LookRow()
-    ClassicLiteGlassSetting()
     WallpaperLink(onOpen = { onOpenSub(SUB_WALLPAPER) })
     ThemesLink(onOpen = { onOpenSub(SUB_THEMES) })
     OrientationRow()
