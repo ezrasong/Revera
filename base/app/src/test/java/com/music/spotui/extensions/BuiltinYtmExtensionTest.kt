@@ -106,7 +106,7 @@ class BuiltinYtmExtensionTest {
         assertTrue(pkg.manifest.problems().toString(), pkg.manifest.problems().isEmpty())
         assertEquals("ytmusic", pkg.manifest.provider?.key)
         assertEquals("sapisidhash", pkg.manifest.provider?.authScheme)
-        assertFalse(pkg.manifest.declares(Action.DOWNLOAD_SOURCE))
+        assertTrue(pkg.manifest.declares(Action.DOWNLOAD_SOURCE))
         assertTrue(pkg.manifest.declares(Action.PROVIDER_API))
         assertTrue(pkg.manifest.declares(Action.NETWORK))
         assertTrue(pkg.manifest.declares(Action.AUDIO_SOURCE))
@@ -167,6 +167,76 @@ class BuiltinYtmExtensionTest {
             assertEquals("Song Two", page2.tracks.first().title)
             assertNull(ProviderModels.continuationOf(page2Raw))
             assertTrue(host.requests.any { it.url.contains("ctoken=PAGE2") })
+        }
+    }
+
+    @Test fun localizedTypePrefixIsSkippedWhenExtractingArtist() {
+        val pkg = loadPkg()
+        val baseHost = FixtureHost(signedIn = true)
+        val localizedHost = object : Host by baseHost {
+            override suspend fun providerHttp(extensionId: String, request: HttpRequest): HttpResponse {
+                val url = request.url
+                val body = when {
+                    url.contains("/search") -> """
+                        {"contents":{"sectionListRenderer":{"contents":[{"musicShelfRenderer":{"contents":[
+                          {"musicResponsiveListItemRenderer":{
+                            "playlistItemData":{"videoId":"ruTrack0001"},
+                            "flexColumns":[
+                              {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Трек 1"}]}}},
+                              {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[
+                                {"text":"Композиция"},
+                                {"text":" • "},
+                                {"text":"Кино","navigationEndpoint":{"browseEndpoint":{"browseId":"UCartist1","browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_ARTIST"}}}}},
+                                {"text":" • "},
+                                {"text":"Группа крови","navigationEndpoint":{"browseEndpoint":{"browseId":"MPREb_1","browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_ALBUM"}}}}},
+                                {"text":" • "},
+                                {"text":"4:45"}
+                              ]}}}
+                            ]
+                          }},
+                          {"musicResponsiveListItemRenderer":{
+                            "playlistItemData":{"videoId":"ruTrack0002"},
+                            "flexColumns":[
+                              {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Трек 2"}]}}},
+                              {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[
+                                {"text":"Композиция • Би-2 • 3:20"}
+                              ]}}}
+                            ]
+                          }}
+                        ]}}]}}}
+                    """.trimIndent()
+                    url.contains("/browse") -> """
+                        {"contents":{"musicCarouselShelfRenderer":{
+                          "header":{"musicCarouselShelfBasicHeaderRenderer":{"title":{"runs":[{"text":"Быстрая подборка"}]}}},
+                          "contents":[
+                            {"musicTwoRowItemRenderer":{
+                              "title":{"runs":[{"text":"Карточка"}]},
+                              "subtitle":{"runs":[
+                                {"text":"Композиция"},
+                                {"text":" • "},
+                                {"text":"Сплин"}
+                              ]},
+                              "navigationEndpoint":{"watchEndpoint":{"videoId":"ruCard00001"}}
+                            }}
+                          ]
+                        }}}
+                    """.trimIndent()
+                    else -> """{"ok":true}"""
+                }
+                return HttpResponse(200, emptyMap(), body)
+            }
+        }
+        ExtensionRuntime(pkg.manifest, pkg.script, localizedHost, pkg.manifest.asks().map { it.key }.toSet()).use { rt ->
+            rt.start()
+            val searchRaw = rt.call(Hook.PROVIDER_CALL, """{"op":"search","payload":{"query":"test"}}""", 5000)!!
+            val tracks = ProviderModels.searchResults(searchRaw).tracks.items
+            assertEquals(2, tracks.size)
+            assertEquals("Кино", tracks[0].artists.first().name)
+            assertEquals("Би-2", tracks[1].artists.first().name)
+
+            val homeRaw = rt.call(Hook.PROVIDER_CALL, """{"op":"home","payload":{}}""", 5000)!!
+            val card = ProviderModels.homeFeed("ytmusic", homeRaw).sections.first().items.first() as com.music.spotui.data.entity.HomeItem.Song
+            assertEquals("Сплин", card.song.singer)
         }
     }
 

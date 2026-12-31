@@ -24,6 +24,15 @@ internal object YtmEntityParser {
     private const val CHANNEL = "MUSIC_PAGE_TYPE_USER_CHANNEL"
     private const val PLAYLIST = "MUSIC_PAGE_TYPE_PLAYLIST"
     private const val EPISODE = "MUSIC_VIDEO_TYPE_PODCAST_EPISODE"
+    private val NON_ARTIST_LABELS = setOf(
+        "song", "video", "single", "album", "ep", "playlist", "podcast", "episode",
+        "\u043a\u043e\u043c\u043f\u043e\u0437\u0438\u0446\u0438\u044f", "\u0442\u0440\u0435\u043a", "\u043f\u0435\u0441\u043d\u044f", "\u0432\u0438\u0434\u0435\u043e", "\u0441\u0438\u043d\u0433\u043b", "\u0430\u043b\u044c\u0431\u043e\u043c", "\u043f\u043b\u0435\u0439\u043b\u0438\u0441\u0442", "\u043f\u043e\u0434\u043a\u0430\u0441\u0442", "\u0432\u044b\u043f\u0443\u0441\u043a", "\u044d\u043f\u0438\u0437\u043e\u0434",
+    )
+    private val STATS_LABEL = Regex(
+        """^\d+(?:[.,\s\u00a0]\d+)*(?:\s*[kmb]|(?:\s*(?:\u0442\u044b\u0441|\u043c\u043b\u043d|\u043c\u043b\u0440\u0434)\.?))?\s*(?:views?|plays?|listeners?|subscribers?|monthly audience|\u043f\u0440\u043e\u0441\u043c\u043e\u0442\u0440\S*|\u043f\u0440\u043e\u0441\u043b\u0443\u0448\S*|\u0441\u043b\u0443\u0448\u0430\u0442\u0435\u043b\S*|\u043f\u043e\u0434\u043f\u0438\u0441\u0447\u0438\u043a\S*)$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val SEPARATOR_LABELS = setOf("•", "·", "|", ",", "&", "/", "—", "-")
 
     private val HEADER_PRIORITY = mapOf(
         "musicResponsiveHeaderRenderer" to 0,
@@ -47,6 +56,19 @@ internal object YtmEntityParser {
     fun artistsIn(rs: List<JsonObject>): List<ArtistRef> = rs.mapNotNull { r ->
         val (id, type) = YtmJsonNav.browseOf(r) ?: return@mapNotNull null
         if (type == ARTIST || type == CHANNEL) ArtistRef(uri("artist", id), r.str("text").orEmpty()) else null
+    }
+
+    private fun fallbackArtist(rs: List<JsonObject>): List<ArtistRef> {
+        for (r in rs) {
+            val text = r.str("text")?.trim().orEmpty()
+            if (text.isEmpty() || text in SEPARATOR_LABELS) continue
+            if (text.lowercase() in NON_ARTIST_LABELS) continue
+            if (YtmJsonNav.lengthMs(text) != null || YEAR.matches(text) || STATS_LABEL.matches(text)) continue
+            val browseType = YtmJsonNav.browseOf(r)?.second
+            if (browseType == ALBUM || browseType == PLAYLIST) continue
+            return listOf(ArtistRef("", text))
+        }
+        return emptyList()
     }
 
     fun albumIn(rs: List<JsonObject>, images: List<Image> = emptyList()): AlbumRef? = rs.firstNotNullOfOrNull { r ->
@@ -84,10 +106,7 @@ internal object YtmEntityParser {
                     if (ms != null) { length = ms; break }
                 }
             }
-            var artists = artistsIn(rest)
-            // A row of an album page or a playlist made by the account may name its artist without a link.
-            if (artists.isEmpty()) rest.firstOrNull()?.str("text")?.takeIf { it.isNotBlank() && YtmJsonNav.lengthMs(it) == null }
-                ?.let { artists = listOf(ArtistRef("", it)) }
+            val artists = artistsIn(rest).ifEmpty { fallbackArtist(rest) }
             val greyed = r.str("musicItemRendererDisplayPolicy") == "MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT"
             return Item.Song(Track(
                 uri("track", videoId), title, length, artists, albumIn(rest, imgs), explicit(r),
@@ -182,7 +201,7 @@ internal object YtmEntityParser {
         val imgs = YtmJsonNav.images(r.obj("thumbnail"))
         return Track(
             uri("track", videoId), YtmJsonNav.text(r.obj("title")).orEmpty(), YtmJsonNav.lengthMs(YtmJsonNav.text(r.obj("lengthText"))) ?: 0L,
-            artistsIn(byline).ifEmpty { byline.firstOrNull()?.str("text")?.let { listOf(ArtistRef("", it)) }.orEmpty() },
+            artistsIn(byline).ifEmpty { fallbackArtist(byline) },
             albumIn(byline, imgs), explicit(r),
         )
     }
