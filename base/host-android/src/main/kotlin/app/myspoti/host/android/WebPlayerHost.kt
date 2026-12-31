@@ -553,28 +553,25 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     /** Spotify's sign-in pages and the "Continue with Google / Facebook / Apple" ones (see [LoginLoad.isLoginUrl]). */
     private fun isLoginPage(url: String?) = LoginLoad.isLoginUrl(url)
 
-    fun load() = load(firstWatchMs = LOAD_WATCH_MS)
+    fun load(initial: Boolean = false) = load(LOAD_WATCH_MS, initial)
 
-    private fun load(firstWatchMs: Long) = main.post {
+    private fun load(firstWatchMs: Long, initial: Boolean = false) {
+        if (!initial || Looper.myLooper() != main.looper) { main.post { startLoad(firstWatchMs) }; return }
+        startLoad(firstWatchMs)
+    }
+
+    private fun startLoad(firstWatchMs: Long) {
         pageStarts = 0
         loadAsked = true
         view.loadUrl(playerRoot())
         watchLoad(playerRoot(), attempt = 1, firstWatchMs)
     }
 
-    /** Page starts since the last [load]; the load watchdog looks at it. */
     private var pageStarts = 0
-
-    /** Sign-in requests seen (accounts.spotify.com): a trail for a login that goes nowhere. */
     private var loginSteps = 0
-    /** [load] was called and no [unload] since (data saver keeps the page off). */
     private var loadAsked = false
 
-    /**
-     * An exec-spawned process (GrapheneOS "secure app spawning") can lose the first
-     * navigation of a WebView made in Application.onCreate: no page start, ever. When
-     * nothing started after a while, the page is asked for again (a few times, further apart).
-     */
+    /** Some WebViews lose the first navigation during application startup. */
     private fun watchLoad(url: String, attempt: Int, firstWatchMs: Long = LOAD_WATCH_MS) {
         main.postDelayed({
             if (pageStarts > 0 || !loadAsked || attempt > LOAD_RETRIES) return@postDelayed

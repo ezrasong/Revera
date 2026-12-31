@@ -94,8 +94,6 @@ object SongPlayer {
     private const val EPISODE_RESUME_CHECK_MS = 2_500L
     /** A timed sleep timer lowers the volume over its last seconds. */
     private const val SLEEP_FADE_MS = 15_000L
-    /** "Next" taps closer than this are sent as one jump. */
-    private const val SKIP_BURST_MS = 65L
     /** Skip commands are at least this far apart; taps in between add up (see [next]). */
     private const val MIN_SKIP_GAP_MS = 100L
     /** An ad break shorter than this is never shown (see the adPlaying collector). */
@@ -677,7 +675,7 @@ object SongPlayer {
         plainOrderDue = null
         fallbackRest = null; webSpotifyDue = null; webSpotifyFallback = false
         fallbackWatch?.cancel(); fallbackWatch = null
-        pendingSkip = 0; pendingSkips = 0; skipShownSeq++
+        pendingSkip = 0; cancelBurst(); skipShownSeq++
         carQueue = emptyList()
         carFallbackSongs.value = null
         soundStalled = false
@@ -979,6 +977,10 @@ object SongPlayer {
         val item = s.item
         val uri = item?.uri.orEmpty()
         if (uri.isNotEmpty()) lastPageUri = uri
+        if (burstTarget?.uri == uri && !s.isBuffering && !s.isPaused && !adState.value) {
+            burstTarget = null
+            main.removeCallbacks(verifyBurst)
+        }
         // The song the extensions are asked for shows meanwhile, not what the engine paused on.
         if (routing && !LocalPlayer.active.value) return
         val id = trackIdOf(uri)
@@ -1573,6 +1575,7 @@ object SongPlayer {
         }
         val before = api.player.state.value?.item?.uri
         play()
+        if (MyspotiRuntime.spotify.player.adPlaying.value) return
         repeat(2) { attempt ->
             val moved = kotlinx.coroutines.withTimeoutOrNull(PLAY_CHECK_MS) {
                 // A new transport must release this verification even when the page is silent.
@@ -1581,7 +1584,7 @@ object SongPlayer {
                     u == itemUri || (u != null && u != before && !s.isPaused) || !isLatest()
                 }.first { it }
             }
-            if (moved != null || !isLatest() || controllingRemote()) return
+            if (moved != null || !isLatest() || controllingRemote() || MyspotiRuntime.spotify.player.adPlaying.value) return
             if (attempt == 0) { Log.w(TAG, "play of $itemUri not taken: sent again"); play() }
         }
     }
@@ -1679,6 +1682,7 @@ object SongPlayer {
         spotifyFirst: Boolean = true, skipNetworkWait: Boolean = false,
     ) {
         nativeSourceDue = null
+        cancelBurst()
         userActed(TimedControl.PLAY)
         webSpotifyDue = null; webSpotifyFallback = false
         if (!MixedPlaylistQueue.dispatching && _activeDevice.value == null) {
@@ -1786,7 +1790,6 @@ object SongPlayer {
         }
         routeAsk.incrementAndGet(); routingState.value = null
         LocalPlayer.stop()
-        cancelBurst()
         val trackId = if (spoken) song.substringAfter(':') else spotifyTrackIdForPlayback(song) ?: return
         val itemUri = if (spoken) "spotify:$song" else SPOTIFY_TRACK_PREFIX + trackId
         val ctx = if (alone) null else contextUri ?: contextRegistry[song]
@@ -3055,7 +3058,7 @@ object SongPlayer {
         }
         // A cold extension lookup must not hold a skip off a Spotify fallback. Dispatch it
         // through the same transport and burst rules as any other Spotify skip.
-        if (pendingSkips == 0 && (NativeAudio.on || SystemClock.elapsedRealtime() - skipSentAt >= MIN_SKIP_GAP_MS)) _queue.value.let { it.queued + it.nextUp }.firstOrNull()?.song?.let { t ->
+        if (pendingSkips == 0 && (NativeAudio.on || !burst.continues(SystemClock.elapsedRealtime()))) _queue.value.let { it.queued + it.nextUp }.firstOrNull()?.song?.let { t ->
             if (backToExtensions(t, trackIdOf(_nowPlaying.value.uri), upcomingSongs(t), fallback = ::sendNext)) return
         }
         if (!isEpisode && refusedWithoutAccountPlayer(null, trackIdOf(_nowPlaying.value.uri))) return
@@ -3066,10 +3069,6 @@ object SongPlayer {
     private fun sendNext() {
         intendPlaying()
         tapSeq++
-        // The first tap skips at once. Taps that follow it within SKIP_BURST_MS, or within
-        // MIN_SKIP_GAP_MS of the last skip sent, become one jump to the song they add up to: a
-        // burst of "next" commands left the Web Player out of step (state conflicts, then a
-        // player stuck until reloaded), and each song skipped through asks for a licence.
         val now = SystemClock.elapsedRealtime()
         if (NativeAudio.on && !controllingRemote()) {
             cancelBurst()
@@ -3085,7 +3084,7 @@ object SongPlayer {
         }
         val curUri = _nowPlaying.value.uri
         val page = MyspotiRuntime.spotify.player
-        if (!page.adPlaying.value && !controllingRemote() && !LocalPlayer.active.value && !YtmWebPlayback.active && !MixedPlaylistQueue.active &&
+        if (!burst.continues(now) && !page.adPlaying.value && !controllingRemote() && !LocalPlayer.active.value && !YtmWebPlayback.active && !MixedPlaylistQueue.active &&
             _activeDevice.value == null &&
             com.music.spotui.data.preferences.AutoplayPref.on &&
             !com.music.spotui.data.DataSaver.active &&
@@ -3096,11 +3095,11 @@ object SongPlayer {
             return
         }
         val sinceSent = now - skipSentAt
-        if (now - burstAt > SKIP_BURST_MS && sinceSent >= MIN_SKIP_GAP_MS) {
-            burstAt = now
-            captureBurst()
-            burstTaps = 1
-            pendingSkips = 0
+        if (!burst.continues(now)) {
+            main.removeCallbacks(sendSkips)
+            burstAdGeneration = if (page.adPlaying.value) -1L else page.adGeneration
+        }
+        if (burst.next(now, api.player.state.value, apiQueue, sinceSent >= MIN_SKIP_GAP_MS)) {
             skipSentAt = now
             // The next song starts at 0: a previous tapped before Spotify reports must not read
             // the old song's position and restart instead of going back.
@@ -3112,7 +3111,9 @@ object SongPlayer {
             // own, and the skip then left the next song too. The skip is for the song it was
             // tapped on: gone already, it is not sent.
             val tappedOn = api.player.state.value?.item?.uri
+            val tap = tapSeq
             transport(waitReady = !stateSeen, done = { ok -> skipDone(shown, ok) }) {
+                if (tap != tapSeq || controllingRemote()) return@transport
                 val now = api.player.state.value?.item?.uri
                 if (tappedOn != null && now != null && now != tappedOn) {
                     AppLog.d("next not sent: the song it was tapped on had already ended")
@@ -3122,18 +3123,9 @@ object SongPlayer {
             }
             return
         }
-        burstAt = now
-        // A burst whose first tap was held (it came too soon after the last skip sent, e.g. a
-        // previous): its songs are counted from the one playing now, none of its taps sent yet.
-        if (burstTaps == 0 || burstUpcoming.isEmpty()) {
-            captureBurst()
-            burstTaps = 0
-        }
-        burstTaps++
-        pendingSkips++
         showSkipTarget()
         main.removeCallbacks(sendSkips)
-        main.postDelayed(sendSkips, maxOf(SKIP_BURST_MS, MIN_SKIP_GAP_MS - sinceSent))
+        main.postDelayed(sendSkips, maxOf(SkipBurst.WINDOW_MS, MIN_SKIP_GAP_MS - sinceSent))
     }
 
     /** Hands out the tokens of [showSkipTarget]; 0 is never one. */
@@ -3143,7 +3135,7 @@ object SongPlayer {
 
     /**
      * Shows the song the taps so far land on, before the page plays it: the song after the one
-     * playing at the first tap, or [burstTaps] songs after it. -> the token [skipDone] is told
+     * playing at the first tap, or [SkipBurst.taps] songs after it. -> the token [skipDone] is told
      * with, 0 when the target is unknown (the page's own states then show where it lands).
      */
     private fun showSkipTarget(): Int {
@@ -3151,8 +3143,7 @@ object SongPlayer {
         // Reported (beta.9): each fast tap showed `nowPlaying.next` — the same second song every
         // time, held as pending, so the screen stayed on it for seconds while the page went on to
         // the fifth. A burst shows the song its taps add up to.
-        val n = if (burstTaps <= 1) _nowPlaying.value.next
-            else burstUpcoming.getOrNull(burstTaps - 1)?.let(::songOf)
+        val n = burst.target?.let(::songOf) ?: _nowPlaying.value.next?.takeIf { burst.taps == 1 }
         if (n == null) {
             pendingTrackId = null
             pendingItemUri = null
@@ -3193,40 +3184,36 @@ object SongPlayer {
 
     /** When the last "next" tap came, the queue as it was at the first one, and the taps since. */
     private var burstAdGeneration = 0L
-    private fun captureBurst() {
-        val page = MyspotiRuntime.spotify.player
-        burstAdGeneration = if (page.adPlaying.value) -1L else page.adGeneration
-        val state = api.player.state.value
-        val current = state?.item
-        val rows = apiQueue?.takeIf { it.current?.uri == current?.uri }?.let { it.queued + it.nextUp }.orEmpty()
-        burstUpcoming = if (current == null) emptyList() else app.myspoti.spotify.heldSuccessors(current, state.next, rows)
-    }
-
-    private var burstAt = 0L
-    private var burstUpcoming: List<app.myspoti.api.NowPlaying> = emptyList()
-    private var burstTaps = 0
-    private var pendingSkips = 0
+    private val burst = SkipBurst()
+    private val pendingSkips get() = burst.pending
     private val sendSkips = Runnable {
         if (pendingSkips <= 0) return@Runnable
-        pendingSkips = 0
+        burst.sent()
         skipSentAt = SystemClock.elapsedRealtime()
-        // The song [burstTaps] after the one playing at the first tap.
         val page = MyspotiRuntime.spotify.player
         val duringBreak = page.adPlaying.value || burstAdGeneration != page.adGeneration
-        val target = burstUpcoming.getOrNull(burstTaps - 1) ?: burstUpcoming.lastOrNull()?.takeIf { duringBreak }
-        AppLog.d("next taps merged: $burstTaps skips${if (target != null) " in one jump to ${target.name}" else ", sent as a plain next"}")
+        burst.extend(api.player.state.value, apiQueue)
+        val target = burst.destination(duringBreak)
+        val tap = tapSeq
+        AppLog.d("next taps merged: ${burst.taps} taps, targeted=${target != null}")
         val shown = pendingSkip
-        transport(waitReady = !stateSeen, done = { ok -> skipDone(shown, ok) }) {
-            if (controllingRemote()) return@transport
-            if (target != null) {
-                if (page.adPlaying.value || api.player.state.value?.item?.uri != target.uri) api.player.skipTo(target)
-            } else if (!duringBreak || page.adPlaying.value) api.player.next()
-        }
-        if (target != null && !duringBreak && !NativeAudio.on && !controllingRemote()) {
-            burstTarget = target
-            burstContext = _nowPlaying.value.contextUri
+        transport(waitReady = !stateSeen, done = { ok -> skipDone(shown, ok) }) { latest ->
+            if (tap != tapSeq || controllingRemote() || NativeAudio.on) return@transport
+            burst.extend(api.player.state.value, apiQueue)
+            val acrossAd = duringBreak || page.adPlaying.value || burstAdGeneration != page.adGeneration
+            val item = target ?: burst.destination(acrossAd)
+            if (item == null) {
+                if (!acrossAd || page.adPlaying.value) api.player.next()
+                return@transport
+            }
+            if (!page.adPlaying.value && api.player.state.value?.item?.uri == item.uri) return@transport
+            val context = api.player.state.value?.contextUri ?: _nowPlaying.value.contextUri
+            api.player.skipTo(item)
+            if (!latest() || tap != tapSeq || acrossAd || page.adPlaying.value || burstAdGeneration != page.adGeneration) return@transport
+            burstTarget = item
+            burstContext = context
             burstSeq++
-            verifyTap = tapSeq
+            verifyTap = tap
             main.removeCallbacks(verifyBurst)
             main.postDelayed(verifyBurst, BURST_VERIFY_MS)
         }
@@ -3244,9 +3231,9 @@ object SongPlayer {
     private var lastPageUri = ""
 
     /** Bumped by every user transport action (tap or pick); [verifyBurst] only runs if it did not move since it was scheduled. */
-    private var tapSeq = 0
+    @Volatile private var tapSeq = 0
     private var verifyTap = 0
-    private const val BURST_VERIFY_MS = 2_500L
+    private const val BURST_VERIFY_MS = 1_150L
     private val verifyBurst = Runnable {
         val t = burstTarget ?: return@Runnable
         burstTarget = null
@@ -3256,17 +3243,20 @@ object SongPlayer {
         val tap = verifyTap
         // A newer tap, pick or pause: the user moved on (a reported log: a previous pressed
         // 1 s after the burst was undone by this check, which played the burst's song again).
-        if (tap != tapSeq || SystemClock.elapsedRealtime() - burstAt < BURST_VERIFY_MS || !playing) return@Runnable
+        if (tap != tapSeq || !playing) return@Runnable
         if (lastPageUri == t.uri || burstContext.isBlank()) return@Runnable
-        Log.d(TAG, "skips landed on $lastPageUri, not ${t.name}: playing it (${queueTag()})")
-        AppLog.d("skips landed on another song than ${t.name}: it is played by name")
-        // In the order it was played in (a sorted list, a smart shuffle), and a song the user
-        // queued is not in the list: asking for it there would restart the list.
         if (t.provider == "queue" || t.provider == "autoplay") return@Runnable
-        val order = playedOrder?.takeIf { it.first == burstContext }?.second
-        transport {
-            if (seq == burstSeq && tap == tapSeq && !page.adPlaying.value && burstAdGeneration == page.adGeneration &&
-                !controllingRemote() && lastPageUri != t.uri) api.player.play(burstContext, t.uri, order = order)
+        val context = burstContext
+        val generation = burstAdGeneration
+        val order = playedOrder?.takeIf { it.first == context }?.second
+        scope.launch {
+            if (!page.reconcilePage()) return@launch
+            fun stillWrong() = seq == burstSeq && tap == tapSeq && !page.adPlaying.value && generation == page.adGeneration &&
+                !controllingRemote() && !NativeAudio.on && !LocalPlayer.active.value && !YtmWebPlayback.active &&
+                playing && lastPageUri != t.uri && api.player.state.value?.contextUri == context
+            if (stillWrong()) transport {
+                if (stillWrong()) api.player.play(context, t.uri, order = order)
+            }
         }
     }
 
@@ -3277,11 +3267,8 @@ object SongPlayer {
      */
     private fun cancelBurst() {
         tapSeq++
-        pendingSkips = 0
+        burst.reset()
         burstTarget = null
-        burstTaps = 0
-        burstAt = 0L
-        burstUpcoming = emptyList()
         main.removeCallbacks(sendSkips)
         main.removeCallbacks(verifyBurst)
     }
@@ -3312,14 +3299,13 @@ object SongPlayer {
         if (getCurrentPosition() <= 3_000) com.music.spotui.extensions.Extensions.skipAsked("backward")
         intendPlaying()
         // A previous counts as -1 in the burst. Skips still waiting to be sent (nexts tapped
-        // within SKIP_BURST_MS) just lose one: next, next, previous is one next, and nothing
+        // within the burst window) just lose one: next, next, previous is one next, and nothing
         // is sent for the previous. Once the burst has left (or there is none), previous is a
         // plain one, and the burst is forgotten so it cannot send or verify anything later.
         if (pendingSkips > 0) {
-            pendingSkips--
-            burstTaps--
+            burst.previous(SystemClock.elapsedRealtime())
             tapSeq++
-            burstAt = SystemClock.elapsedRealtime()
+            if (burst.taps > 0) skipDone(showSkipTarget(), true) else skipDone(pendingSkip, false)
             if (pendingSkips == 0) main.removeCallbacks(sendSkips)
             return
         }

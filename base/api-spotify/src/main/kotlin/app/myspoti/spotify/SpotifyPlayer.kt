@@ -962,11 +962,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
                 withTimeoutOrNull(WATCH_IDLE_TICK_MS) { watchWake.receive() }
                 continue
             }
-            // A song plays here (or an ad is on): the watcher looks every [WATCH_TICK_MS] to hear a
-            // stall in seconds. Nothing plays, or another device of the account does (the phone a
-            // remote): nothing here to repair, so it looks rarely, and at once when the page
-            // pushes a state ([watchWake]: a play, a transfer to this phone). It looked every 2 to
-            // 4 s, a call into the page each time, for an element that did not play.
+            // Sleep between ordinary samples, but start observing an ad as soon as it arrives.
             val quiet = !_adPlaying.value && _state.value.let { it == null || it.isPaused }
             // The native engine plays the account's songs: the page's element is not what is heard,
             // so it is looked at as rarely as for another device (it was read every 2 s).
@@ -992,7 +988,8 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
                 watchWake.tryReceive()
                 // Woken: the element is given a moment to start, so the look sees it move.
                 if (withTimeoutOrNull(lookIn) { watchWake.receive() } != null) delay(WAKE_SETTLE_MS)
-            } else delay(lookIn)
+            } else if (_adPlaying.value) delay(lookIn)
+            else withTimeoutOrNull(lookIn) { _adPlaying.first { it } }
             if (playbackReset) continue
             tick++
             // Repairs held (a sign-in page open, playback limited): nothing is judged, not even a
@@ -1139,14 +1136,15 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
 
     /** A missed state push should not cost a session restart. A newer push or
      * user command always wins over this bounded snapshot. */
-    private suspend fun reconcilePage() {
+    suspend fun reconcilePage(): Boolean {
         val movement = moveSequence.get()
         val page = bridge.pagesGone
         val seq = stateSeq
         val snapshot = runCatching { bridge.call("player.state", timeoutMs = 750, quiet = true) as? JsonObject }.getOrNull()
-        if (movement != moveSequence.get() || page != bridge.pagesGone || stateSeq != seq) return
+        if (movement != moveSequence.get() || page != bridge.pagesGone || stateSeq != seq) return false
         val fresh = snapshot?.let { playerState(it) }
         if (fresh?.item != null || (snapshot != null && _adPlaying.value && clock() - adStateAt > AD_FLAG_MAX_MS)) onState(fresh)
+        return fresh?.item != null
     }
 
     private fun advanceRecovery(held: Boolean) {
@@ -1500,6 +1498,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     @Volatile private var appUserActedAt = Long.MIN_VALUE / 2
 
     fun noteUserAction(control: PlaybackLatency.Control? = null) {
+        if (control == PlaybackLatency.Control.NEXT && !ownReload && intent != null) recoveryJob?.cancel()
         latency.begin(control)
         appUserActedAt = clock()
         queueRevision.incrementAndGet()
@@ -2433,31 +2432,30 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         watchSkip(movedAt, from, sent)
     }
 
-    /**
-     * Reported ("it stops working, I skip and it stays on the same song, paused"): a skip the
-     * page could not take is only held, and a page that says "ok" and does nothing is asked once;
-     * if the page was dead, reloading, or answered nothing, nothing ever moved it on. After
-     * [SKIP_WATCH_MS] (and the holds' end, [SKIP_HELD_MAX_MS] at most) a song still on the one
-     * skipped from is played by name; still there after [SKIP_REPLAY_MS] more, the page is
-     * reloaded and plays on. Any later move of the user, a pause, an ad, or another device
-     * playing ends the watch. [from]: the song skipped from, null when the skip had no song after it.
-     */
+    /** A fresh snapshot must still show the skipped song before a single targeted retry. */
     private fun watchSkip(movedAt: Long, from: Uri?, sent: Intent? = null) {
         if (from == null || movedAt != moveSequence.get()) return
         if (ownReload || _adPlaying.value) return
         recoveryJob?.cancel()
         recoveryJob = scope.launch {
-            if (sent != null) delay(NEXT_LOST_MS)
+            val wait = if (lastTrackState?.isBuffering == true) BUFFERING_SKIP_CHECK_MS else NEXT_LOST_MS
+            if (sent != null) delay(wait)
             val retryEarly = sent != null && liveIntent() === sent && !skipsHeld &&
                 !remoteControl && lastTrackState?.item?.uri == from && skipStuck(movedAt, from)
             if (!retryEarly) {
-                delay(if (sent == null) SKIP_WATCH_MS else SKIP_WATCH_MS - NEXT_LOST_MS)
+                delay(if (sent == null) SKIP_WATCH_MS else SKIP_WATCH_MS - wait)
                 var held = 0L
                 while (skipsHeld && held < SKIP_HELD_MAX_MS && moveSequence.get() == movedAt) { delay(1_000); held += 1_000 }
             }
             if (!skipStuck(movedAt, from)) return@launch
-            reconcilePage()
+            val confirmed = reconcilePage()
             if (!skipStuck(movedAt, from)) return@launch
+            if (retryEarly && wait < NEXT_LOST_MS && (!confirmed || lastTrackState?.isBuffering != true || liveIntent() !== sent)) {
+                delay(NEXT_LOST_MS - wait)
+                if (!skipStuck(movedAt, from)) return@launch
+                reconcilePage()
+                if (!skipStuck(movedAt, from)) return@launch
+            }
             bridge.logger?.invoke("skip stuck: still on the same song, playing the next one by name")
             runCatching { replaySkip() }.onFailure { bridge.logger?.invoke("skip replay failed: ${it.message}") }
             delay(SKIP_REPLAY_MS)
@@ -2885,6 +2883,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         const val PAUSE_MS = 160L
         /** A plain skip still on its song after this: the page lost it. */
         const val NEXT_LOST_MS = 2_500L
+        private const val BUFFERING_SKIP_CHECK_MS = 950L
         /** A skip still on its song after this: the song is played by name ([watchSkip]). */
         const val SKIP_WATCH_MS = 7_000L
         /** Still there after this more: the page is loaded again. */

@@ -364,4 +364,37 @@ class ControlLatencyTest {
         assertTrue("198500" in play && "spotify:track:A" in play, play)
         assertEquals(0, called("player.resume") + called("player.next"))
     }
+
+    private suspend fun bufferingSkip() {
+        playing(waitForMedia = false)
+        host.snapshot = """{"track":${track("A")},"contextUri":"spotify:playlist:C","next":${track("B")},"isPaused":false,"isBuffering":true,"positionMs":0,"timestamp":${time.now()},"restrictions":{}}"""
+        host.post("""{"type":"state","state":${host.snapshot}}""")
+        time.waitFor("old song buffering", 500) { player.state.value?.isBuffering == true }
+        player.next()
+    }
+
+    @Test fun skipStuckOnOldBufferingTrackChecksBeforeOneEarlyCorrection() = time.test {
+        bufferingSkip()
+        delay(1_200)
+        assertEquals(1, called("player.state"))
+        assertTrue("spotify:track:B" in host.calls.single { it.first == "player.play" }.second)
+        delay(3_000)
+        assertEquals(1, called("player.play"))
+    }
+
+    @Test fun delayedFirstTrackIsNotReplayedWhenNextIsAlreadyLoading() = time.test {
+        bufferingSkip()
+        host.snapshot = """{"track":${track("B")},"isPaused":false,"isBuffering":true,"positionMs":0,"timestamp":${time.now()},"restrictions":{}}"""
+        delay(3_000)
+        assertEquals("spotify:track:B", player.state.value?.item?.uri)
+        assertEquals(0, called("player.play"))
+    }
+
+    @Test fun newTapCancelsOldRetryBeforeMergedCommandIsDispatched() = time.test {
+        bufferingSkip()
+        delay(840)
+        player.noteUserAction(PlaybackLatency.Control.NEXT)
+        delay(220)
+        assertEquals(0, called("player.play"))
+    }
 }

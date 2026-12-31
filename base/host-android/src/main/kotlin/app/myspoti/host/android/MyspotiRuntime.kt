@@ -193,7 +193,7 @@ object MyspotiRuntime {
         }
         if (!loadPage) return
         pageWanted = true
-        host.load()
+        host.load(initial = true)
         // New Spotify build: pick up its operation hashes (public bundles, no account). Once the
         // page is up rather than beside its load, at most every 6 h, and a new build's bundles
         // (~6 MB) only off mobile data.
