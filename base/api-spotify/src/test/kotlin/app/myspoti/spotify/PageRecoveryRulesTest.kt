@@ -87,4 +87,17 @@ class PageRecoveryRulesTest {
         assertEquals(listOf("t:c"), PageRecoveryRules.requeued(q, playing = "t:a", has = listOf("t:b", "t:b")))
         assertEquals(listOf("t:b", "t:b", "t:c"), PageRecoveryRules.requeued(q, playing = "t:a", has = emptyList()))
     }
+
+    @Test fun aBurstOnlyCountsVerifiedPlayableQueueEntries() {
+        fun track(uri: String) = NowPlaying(ItemKind.TRACK, uri, uri, uri, emptyList(), null, null, 0)
+        val a = track("A")
+        val b = track("B")
+        val c = track("C")
+        val ad = track("ad").copy(kind = ItemKind.AD)
+        assertEquals(listOf(b, c), heldSuccessors(a, b, listOf(ad, a, b, ad, c)))
+        assertEquals(listOf(b), heldSuccessors(a, b, listOf(c, a)))
+        assertEquals(emptyList<NowPlaying>(), heldSuccessors(a, ad, listOf(ad, a)))
+        val queued = a.copy(provider = "queue", uid = "second")
+        assertEquals(listOf(queued), heldSuccessors(a, queued, listOf(queued)))
+    }
 }

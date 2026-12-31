@@ -1110,4 +1110,34 @@ class SessionTest {
         assertEquals(2, rig.player.calls.size)
         assertEquals("resume", rig.player.calls.last())
     }
+
+    private fun Rig.adFrame(index: Int): String {
+        val raw = replaceState(index, paused = false)
+        val track = states[index].jsonObject["track"]!!.jsonPrimitive.content.toInt()
+        val original = machine["tracks"]!!.jsonArray[track].toString()
+        return raw.replace(original, original.replace("\"content_type\":\"TRACK\"", "\"content_type\":\"AD\""))
+    }
+
+    @Test fun disconnected_states_after_an_ad_are_not_the_queue() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.start()
+        rig.engine.handleDealerFrame(rig.adFrame(1))
+        advanceTimeBy(1_000)
+        assertTrue(rig.engine.waitingForMusic)
+        assertNull(rig.player.loaded)
+    }
+
+    @Test fun queued_next_waiting_for_ack_does_not_leak_through_an_ad() = runTest {
+        val rig = playing(this)
+        val before = rig.http.count("/player/command/")
+        rig.engine.skipNext()
+        backgroundScope.launch { rig.engine.skipNext() }
+        runCurrent()
+        rig.engine.handleDealerFrame(rig.adFrame(3))
+        runCurrent()
+        repeat(4) { backgroundScope.launch { rig.engine.skipNext() } }
+        advanceTimeBy(12_000)
+        // The first tap and one ad transition, no delayed burst of Next commands.
+        assertEquals(before + 2, rig.http.count("/player/command/"))
+    }
 }

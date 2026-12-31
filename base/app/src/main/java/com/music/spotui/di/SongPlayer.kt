@@ -2173,14 +2173,13 @@ object SongPlayer {
                     key.startsWith("spotify:") -> key
                     else -> "spotify:$key"
                 }
+                if (forward && targetUri == np.uri && targetUri !in queuedUris) return@post
                 playSong(key, contextUri = np.contextUri.ifBlank { null }, songs = upcomingSongs(target), askExtensions = false)
                 if (forward)
                     restoreQueuedAfterColdStep(targetUri, queuedUris)
             } else if (!forward && np.uri.isNotBlank()) {
                 val key = if (np.uri.startsWith("spotify:episode:") || np.uri.startsWith("spotify:chapter:")) np.uri.removePrefix("spotify:") else np.uri
                 playSong(key, contextUri = np.contextUri.ifBlank { null }, askExtensions = false)
-                if (forward)
-                    restoreQueuedAfterColdStep(np.uri, queuedUris)
             }
         }
     }
@@ -3085,7 +3084,8 @@ object SongPlayer {
             return
         }
         val curUri = _nowPlaying.value.uri
-        if (!controllingRemote() && !LocalPlayer.active.value && !YtmWebPlayback.active && !MixedPlaylistQueue.active &&
+        val page = MyspotiRuntime.spotify.player
+        if (!page.adPlaying.value && !controllingRemote() && !LocalPlayer.active.value && !YtmWebPlayback.active && !MixedPlaylistQueue.active &&
             _activeDevice.value == null &&
             com.music.spotui.data.preferences.AutoplayPref.on &&
             !com.music.spotui.data.DataSaver.active &&
@@ -3098,7 +3098,7 @@ object SongPlayer {
         val sinceSent = now - skipSentAt
         if (now - burstAt > SKIP_BURST_MS && sinceSent >= MIN_SKIP_GAP_MS) {
             burstAt = now
-            burstUpcoming = apiQueue?.let { it.queued + it.nextUp }.orEmpty()
+            captureBurst()
             burstTaps = 1
             pendingSkips = 0
             skipSentAt = now
@@ -3126,7 +3126,7 @@ object SongPlayer {
         // A burst whose first tap was held (it came too soon after the last skip sent, e.g. a
         // previous): its songs are counted from the one playing now, none of its taps sent yet.
         if (burstTaps == 0 || burstUpcoming.isEmpty()) {
-            burstUpcoming = apiQueue?.let { it.queued + it.nextUp }.orEmpty()
+            captureBurst()
             burstTaps = 0
         }
         burstTaps++
@@ -3192,6 +3192,16 @@ object SongPlayer {
     private var skipSentAt = 0L
 
     /** When the last "next" tap came, the queue as it was at the first one, and the taps since. */
+    private var burstAdGeneration = 0L
+    private fun captureBurst() {
+        val page = MyspotiRuntime.spotify.player
+        burstAdGeneration = if (page.adPlaying.value) -1L else page.adGeneration
+        val state = api.player.state.value
+        val current = state?.item
+        val rows = apiQueue?.takeIf { it.current?.uri == current?.uri }?.let { it.queued + it.nextUp }.orEmpty()
+        burstUpcoming = if (current == null) emptyList() else app.myspoti.spotify.heldSuccessors(current, state.next, rows)
+    }
+
     private var burstAt = 0L
     private var burstUpcoming: List<app.myspoti.api.NowPlaying> = emptyList()
     private var burstTaps = 0
@@ -3201,13 +3211,18 @@ object SongPlayer {
         pendingSkips = 0
         skipSentAt = SystemClock.elapsedRealtime()
         // The song [burstTaps] after the one playing at the first tap.
-        val target = burstUpcoming.getOrNull(burstTaps - 1)
+        val page = MyspotiRuntime.spotify.player
+        val duringBreak = page.adPlaying.value || burstAdGeneration != page.adGeneration
+        val target = burstUpcoming.getOrNull(burstTaps - 1) ?: burstUpcoming.lastOrNull()?.takeIf { duringBreak }
         AppLog.d("next taps merged: $burstTaps skips${if (target != null) " in one jump to ${target.name}" else ", sent as a plain next"}")
         val shown = pendingSkip
         transport(waitReady = !stateSeen, done = { ok -> skipDone(shown, ok) }) {
-            if (target == null) api.player.next() else api.player.skipTo(target)
+            if (controllingRemote()) return@transport
+            if (target != null) {
+                if (page.adPlaying.value || api.player.state.value?.item?.uri != target.uri) api.player.skipTo(target)
+            } else if (!duringBreak || page.adPlaying.value) api.player.next()
         }
-        if (target != null && !NativeAudio.on && !controllingRemote()) {
+        if (target != null && !duringBreak && !NativeAudio.on && !controllingRemote()) {
             burstTarget = target
             burstContext = _nowPlaying.value.contextUri
             burstSeq++
@@ -3235,7 +3250,8 @@ object SongPlayer {
     private val verifyBurst = Runnable {
         val t = burstTarget ?: return@Runnable
         burstTarget = null
-        if (NativeAudio.on || controllingRemote()) return@Runnable
+        val page = MyspotiRuntime.spotify.player
+        if (NativeAudio.on || controllingRemote() || page.adPlaying.value || burstAdGeneration != page.adGeneration) return@Runnable
         val seq = burstSeq
         val tap = verifyTap
         // A newer tap, pick or pause: the user moved on (a reported log: a previous pressed
@@ -3246,9 +3262,12 @@ object SongPlayer {
         AppLog.d("skips landed on another song than ${t.name}: it is played by name")
         // In the order it was played in (a sorted list, a smart shuffle), and a song the user
         // queued is not in the list: asking for it there would restart the list.
-        if (t.provider == "queue") return@Runnable
+        if (t.provider == "queue" || t.provider == "autoplay") return@Runnable
         val order = playedOrder?.takeIf { it.first == burstContext }?.second
-        transport { if (seq == burstSeq && tap == tapSeq) api.player.play(burstContext, t.uri, order = order) }
+        transport {
+            if (seq == burstSeq && tap == tapSeq && !page.adPlaying.value && burstAdGeneration == page.adGeneration &&
+                !controllingRemote() && lastPageUri != t.uri) api.player.play(burstContext, t.uri, order = order)
+        }
     }
 
     /**

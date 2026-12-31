@@ -227,4 +227,40 @@ class AdFlagTest {
         assertEquals(0, host.resumes)
         assertEquals(0, reloads)
     }
+
+    @Test fun cyclingAdClockRecoversEvenWhileNextIsTapped() = time.test {
+        var reloads = 0
+        player.reloadHost = { reloads++ }
+        host.pageState = stateOf(ad)
+        host.post("""{"type":"ready"}""")
+        waitFor("page ready") { bridge.ready.value }
+        host.post("""{"type":"state","state":${stateOf(track("A"))}}""")
+        host.post("""{"type":"state","state":${stateOf(ad)}}""")
+        waitFor("ad flag") { player.adPlaying.value }
+        repeat(18) {
+            host.media = """{"paused":false,"active":true,"time":${it % 3}}"""
+            if (it < 8) player.next()
+            delay(1_000)
+        }
+        assertEquals(1, reloads)
+        assertEquals(0, host.plays.size)
+    }
+
+    @Test fun aSecondStallCanRecoverOnceMusicMadeProgress() {
+        val clock = AdProgress()
+        assertEquals(false, clock.stalled(0, 1.0))
+        assertEquals(true, clock.stalled(8_000, 1.0))
+        assertEquals(false, clock.stalled(10_000, 1.0))
+        assertEquals(false, clock.stalled(19_000, 1.0))
+        clock.reset()
+        clock.musicAdvanced()
+        assertEquals(false, clock.stalled(20_000, 1.0))
+        assertEquals(true, clock.stalled(28_000, 1.0))
+    }
+
+    @Test fun aSecondMovingClipStartingAtZeroDoesNotLookStuck() {
+        val clock = AdProgress()
+        assertEquals(false, clock.stalled(0L, 29.0))
+        for (tick in 1..10) assertEquals(false, clock.stalled(tick * 2_000L, (tick - 1) * 2.0))
+    }
 }

@@ -1,5 +1,6 @@
 package app.myspoti.spotify
 
+import app.myspoti.api.ItemKind
 import app.myspoti.api.NowPlaying
 import app.myspoti.api.Queue
 import app.myspoti.api.Uri
@@ -92,4 +93,13 @@ object PageRecoveryRules {
      * current one.
      */
     fun queueHead(queued: List<NowPlaying>, nextUp: List<NowPlaying>): NowPlaying? = queued.firstOrNull() ?: nextUp.firstOrNull()
+}
+
+/** Only count playable successors anchored to the song the tap was made on. */
+fun heldSuccessors(current: NowPlaying, next: NowPlaying?, entries: List<NowPlaying>): List<NowPlaying> {
+    fun usable(row: NowPlaying) = (row.kind == ItemKind.TRACK || row.kind == ItemKind.EPISODE) &&
+        (row.uri != current.uri || row.provider == "queue" && row.uid != null && row.uid != current.uid)
+    val rows = entries.filter(::usable)
+    val first = next?.takeIf(::usable) ?: return rows
+    return if (rows.firstOrNull()?.uri == first.uri) rows else listOf(first)
 }

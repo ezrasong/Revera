@@ -105,4 +105,57 @@ class PickDuringAdTest {
         val fallback = plays()[1]
         assertTrue("spotify:track:Q" in fallback && "trackUri" !in fallback, "the list from its start, same order: $fallback")
     }
+
+    private suspend fun beginBreak(next: String? = track("B")) {
+        host.post("""{"type":"ready"}""")
+        host.post(state(track("A"), next))
+        host.post(state(ad))
+        waitFor("ad flag") { player.adPlaying.value }
+    }
+
+    @Test fun repeatedNextWithNoKnownSuccessorNeverReplaysTheSkippedSong() = time.test {
+        beginBreak(null)
+        repeat(8) { player.next() }
+        host.post(state(track("C")))
+        delay(500)
+        assertTrue(plays().isEmpty(), plays().toString())
+    }
+
+    @Test fun oldPickCannotReturnWhenANewerSkipLandsDuringAnAd() = time.test {
+        host.post("""{"type":"ready"}""")
+        host.post(state(track("A"), track("B")))
+        waitFor("first track") { player.state.value?.item != null }
+        player.play("spotify:playlist:C", trackUri = "spotify:track:P")
+        delay(50)
+        player.next()
+        host.post(state(ad))
+        waitFor("ad flag") { player.adPlaying.value }
+        host.post(state(track("B")))
+        delay(500)
+        assertEquals(1, plays().size, plays().toString())
+    }
+
+    @Test fun oneHeldSkipCannotKeepReplayingTheTargetAfterRepeatedBreaks() = time.test {
+        beginBreak()
+        repeat(5) { player.next() }
+        host.post(state(track("A")))
+        waitFor("one correction") { plays().isNotEmpty() }
+        repeat(3) {
+            host.post(state(ad))
+            delay(4_500)
+            host.post(state(track("X")))
+            delay(300)
+        }
+        assertEquals(1, plays().size, plays().toString())
+        assertTrue("spotify:track:B" in plays().single())
+    }
+
+    @Test fun newerPickWinsOverHeldNextEvenWhenItNamesTheSameTrackInAnotherList() = time.test {
+        beginBreak()
+        player.next()
+        player.play("spotify:playlist:NEW", trackUri = "spotify:track:B")
+        host.post(state(track("X")))
+        waitFor("played selection") { plays().isNotEmpty() }
+        assertTrue("spotify:playlist:NEW" in plays().single(), plays().toString())
+    }
 }

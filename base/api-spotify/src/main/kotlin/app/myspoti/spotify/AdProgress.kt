@@ -5,6 +5,8 @@ package app.myspoti.spotify
 internal class AdProgress {
     private var observedSince: Long? = null
     private var lastTime: Double? = null
+    private var furthest = -1.0
+    private var advancingSince = -1.0
     private var failedSince: Long? = null
     private var lastRepair: Long? = null
     private var pausedSince: Long? = null
@@ -19,18 +21,31 @@ internal class AdProgress {
         return true
     }
 
+    /** The cooldown covers a single unresolved break. A later song can have a new failure. */
+    fun musicAdvanced() { lastRepair = null }
+
     fun reset() {
         pausedSince = null
         triedResume = false
         observedSince = null
         lastTime = null
+        furthest = -1.0
+        advancingSince = -1.0
         failedSince = null
     }
 
     fun stalled(now: Long, time: Double?, failed: Boolean = false): Boolean {
-        val moved = time != null && time != lastTime
+        // Some stalled players bounce between the same few timestamps forever.
+        // A second clip can also start at zero. Accept a sustained new run of its clock.
+        val moved = time?.takeIf { it.isFinite() }?.let { position ->
+            if (lastTime?.let { position < it } != false) advancingSince = position
+            val advanced = position > furthest ||
+                (position > (lastTime ?: -1.0) && position - advancingSince >= 4.0)
+            if (advanced) furthest = position
+            lastTime = position
+            advanced
+        } ?: false
         if (observedSince == null || moved) observedSince = now
-        if (time != null) lastTime = time
         failedSince = when {
             !failed -> null
             moved -> now
