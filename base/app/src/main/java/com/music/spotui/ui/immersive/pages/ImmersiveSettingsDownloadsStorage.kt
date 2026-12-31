@@ -168,6 +168,15 @@ internal fun DownloadsPage(navController: NavController, open: (SettingsPage) ->
             headerRes = R.string.settings_group_download_files,
             footerRes = R.string.settings_download_folder_footer,
         ) {
+            // Automatically save any playing track in the background.
+            row {
+                ImmersiveSwitchRow(
+                    stringResource(R.string.ytm_save_on_play_title),
+                    checked = com.music.spotui.data.preferences.YtmSaveOnPlayPref.on,
+                    onChecked = { com.music.spotui.data.preferences.YtmSaveOnPlayPref.set(ctx, it) },
+                    detail = stringResource(R.string.ytm_save_on_play_detail),
+                )
+            }
             // A downloaded song's lyrics kept with it, shown without a connection.
             row {
                 ImmersiveSwitchRow(

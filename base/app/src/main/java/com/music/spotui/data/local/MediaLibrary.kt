@@ -38,6 +38,18 @@ object MediaLibrary {
 
     val hasIndexedTracks: Boolean get() = index?.tracks?.isNotEmpty() == true
 
+    /** True when the indexed local music folder already contains a matching song by title, primary artist, and close duration. */
+    fun hasMatchingTrack(title: String, artist: String, durationMs: Long): Boolean {
+        val normTitle = title.trim().lowercase(java.util.Locale.ROOT)
+        val normArtist = artist.substringBefore(',').trim().lowercase(java.util.Locale.ROOT)
+        if (normTitle.isBlank() || normArtist.isBlank()) return false
+        return index?.tracks?.any { local ->
+            local.title.trim().lowercase(java.util.Locale.ROOT) == normTitle &&
+                local.artist.substringBefore(',').trim().lowercase(java.util.Locale.ROOT) == normArtist &&
+                (durationMs <= 0L || local.durationMs <= 0L || kotlin.math.abs(local.durationMs - durationMs) <= 15_000L)
+        } == true
+    }
+
     fun start(context: Context) {
         val app = context.applicationContext
         if (started.compareAndSet(false, true)) {

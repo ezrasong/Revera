@@ -37,6 +37,12 @@ class YtmAccount(
     val library = YtmLibrary(api, home = home)
     val metadata = YtmMetadata(api)
     val librarySync = YtmLibrarySync(api)
+    val streamResolver = YtmStreamResolver(
+        http = http,
+        cookies = { cookies.header(Ytm.ORIGIN) },
+        language = { page.pageInfo("hl") ?: language() },
+        country = { page.pageInfo("gl") ?: country() },
+    )
 
     suspend fun recommendations(): List<YtmParse.RecommendationShelf> = YtmParse.home(api.browse("FEmusic_home"))
 

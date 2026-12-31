@@ -69,74 +69,89 @@ internal object OfflineDownloadCommit {
 
             stageAudioFile(r.trackId, audioTmp, out, file, quality)
 
-            // The audio is complete on disk from here on: "stop all" must not interrupt this last
-            // part, or the file would stay out of the index and be swept as a stray at startup.
-            return withContext(NonCancellable) {
-                var committed = false
-                try {
-                    val coverFile = runCatching {
-                        val c = File(OfflineStore.coverDir, "${r.trackId}.jpg")
-                        OfflineDownloadTransport.httpGet(Covers.large(meta.coverUrl), c)
-                        c
-                    }.getOrNull()
-                    val embeddedLrc = embedMetadataLyricsAndCoverInFile(
-                        r = r,
-                        meta = meta,
-                        file = out,
-                        ext = ext,
-                        coverFile = coverFile,
-                        writeSidecar = safTree == null && public,
-                    )
-                    val safDocUri = if (safTree != null) {
-                        val doc = runInterruptible(Dispatchers.IO) {
-                            SafDownloadDir.writeFile(Graph.app, safTree, name, mimeForExt(ext), out)
-                        }
-                        if (!embeddedLrc.isNullOrBlank()) {
-                            runInterruptible(Dispatchers.IO) {
-                                SafDownloadDir.writeText(Graph.app, safTree, SafDownloadDir.lrcSidecarName(name), "text/plain", embeddedLrc)
-                            }
-                        }
-                        doc
-                    } else {
-                        if (public) {
-                            MediaScannerConnection.scanFile(Graph.app, arrayOf(out.path), arrayOf(mimeForExt(ext)), null)
-                        } else {
-                            runInterruptible(Dispatchers.IO) { OfflineCrypto.encryptInPlace(Graph.app, out) }
-                        }
-                        null
-                    }
-                    val bytes = out.length()
-                    val track = OfflineTrack(
-                        trackId = r.trackId,
-                        title = meta.title,
-                        artist = meta.artist,
-                        album = meta.album,
-                        albumId = meta.albumId,
-                        durationMs = meta.durationMs,
-                        coverUrl = meta.coverUrl,
-                        file = name,
-                        cover = coverFile?.name ?: "",
-                        source = if (quality == DownloadQuality.SMALL && file.lossy == null) {
-                            "${OfflineDownloadSource.providerWithoutQuality(file.providerName)} AAC ${AacTranscoder.BITRATE / 1000} kbit/s"
-                        } else file.provider,
-                        verified = file.isrcMatched,
-                        bytes = bytes,
-                        addedAt = System.currentTimeMillis(),
-                        providerId = file.extensionId,
-                        extensionQuality = Extensions.qualityLine(file.extensionId, SettingSection.DOWNLOADS),
-                        public = public,
-                        qualityFallback = quality.name.takeIf { file.qualityFallback },
-                        contentUri = safDocUri?.toString(),
-                        treeUri = safTree?.toString(),
-                    )
-                    committed = true
-                    track
-                } finally {
-                    if (safTree != null || !committed) out.delete()
-                }
-            }
+            return commitStagedFile(r, meta, out, name, ext, file, quality, safTree, public)
         } finally {
             audioTmp.delete()
+        }
+    }
+
+    /**
+     * Commits an already-complete staged audio file (used by both [execute] and
+     * [PlaybackBufferSaver]): downloads cover, embeds metadata/lyrics/cover, writes to
+     * SAF / `Download/Revera` / encrypted private store, and returns the indexed [OfflineTrack].
+     */
+    internal suspend fun commitStagedFile(
+        r: OfflineDownloader.Request,
+        meta: OfflineDownloadSource.Meta,
+        out: File,
+        name: String,
+        ext: String,
+        file: OfflineDownloadSource.Fetched,
+        quality: DownloadQuality,
+        safTree: android.net.Uri?,
+        public: Boolean,
+    ): OfflineTrack = withContext(NonCancellable) {
+        var committed = false
+        try {
+            val coverFile = runCatching {
+                val c = File(OfflineStore.coverDir, "${r.trackId}.jpg")
+                OfflineDownloadTransport.httpGet(Covers.large(meta.coverUrl), c)
+                c
+            }.getOrNull()
+            val embeddedLrc = embedMetadataLyricsAndCoverInFile(
+                r = r,
+                meta = meta,
+                file = out,
+                ext = ext,
+                coverFile = coverFile,
+                writeSidecar = safTree == null && public,
+            )
+            val safDocUri = if (safTree != null) {
+                val doc = runInterruptible(Dispatchers.IO) {
+                    SafDownloadDir.writeFile(Graph.app, safTree, name, mimeForExt(ext), out)
+                }
+                if (!embeddedLrc.isNullOrBlank()) {
+                    runInterruptible(Dispatchers.IO) {
+                        SafDownloadDir.writeText(Graph.app, safTree, SafDownloadDir.lrcSidecarName(name), "application/octet-stream", embeddedLrc)
+                    }
+                }
+                doc
+            } else {
+                if (public) {
+                    MediaScannerConnection.scanFile(Graph.app, arrayOf(out.path), arrayOf(mimeForExt(ext)), null)
+                } else {
+                    runInterruptible(Dispatchers.IO) { OfflineCrypto.encryptInPlace(Graph.app, out) }
+                }
+                null
+            }
+            val bytes = out.length()
+            val track = OfflineTrack(
+                trackId = r.trackId,
+                title = meta.title,
+                artist = meta.artist,
+                album = meta.album,
+                albumId = meta.albumId,
+                durationMs = meta.durationMs,
+                coverUrl = meta.coverUrl,
+                file = name,
+                cover = coverFile?.name ?: "",
+                source = if (quality == DownloadQuality.SMALL && file.lossy == null) {
+                    "${OfflineDownloadSource.providerWithoutQuality(file.providerName)} AAC ${AacTranscoder.BITRATE / 1000} kbit/s"
+                } else file.provider,
+                verified = file.isrcMatched,
+                bytes = bytes,
+                addedAt = System.currentTimeMillis(),
+                providerId = file.extensionId,
+                extensionQuality = Extensions.qualityLine(file.extensionId, SettingSection.DOWNLOADS),
+                public = public,
+                qualityFallback = quality.name.takeIf { file.qualityFallback },
+                contentUri = safDocUri?.toString(),
+                treeUri = safTree?.toString(),
+            )
+            committed = true
+            track
+        } finally {
+            if (safTree != null || !committed) out.delete()
         }
     }
 
@@ -226,6 +241,8 @@ internal object OfflineDownloadCommit {
         "flac" -> "audio/flac"
         "m4a" -> "audio/mp4"
         "mp3" -> "audio/mpeg"
+        "webm" -> "audio/webm"
+        "opus", "ogg" -> "audio/ogg"
         else -> "audio/*"
     }
 

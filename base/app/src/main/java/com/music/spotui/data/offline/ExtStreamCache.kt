@@ -36,11 +36,15 @@ object ExtStreamCache {
     class Factory(private val context: Context) : DataSource.Factory {
         private val plain = OfflineCrypto.Factory(context)
         private val viaCache by lazy { cached(context) }
-        override fun createDataSource(): DataSource = Routing(plain.createDataSource()) { viaCache.createDataSource() }
+        override fun createDataSource(): DataSource = Routing(context.applicationContext, plain.createDataSource()) { viaCache.createDataSource() }
     }
 
     /** Opens [cachedSource] for an extension's song, [plain] for the rest. */
-    private class Routing(private val plain: DataSource, private val cachedSource: () -> DataSource) : DataSource {
+    private class Routing(
+        private val context: Context,
+        private val plain: DataSource,
+        private val cachedSource: () -> DataSource,
+    ) : DataSource {
         private var cache: DataSource? = null
         private var active: DataSource = plain
         private val listeners = mutableListOf<TransferListener>()
@@ -68,6 +72,10 @@ object ExtStreamCache {
                 (cache ?: cachedSource().also { c -> listeners.forEach(c::addTransferListener); cache = c })
             else plain
             val length = active.open(dataSpec)
+            // Save directly from the active ExoPlayer buffer (zero duplicate downloads).
+            extensionId?.let { id ->
+                PlaybackBufferSaver.observe(context, dataSpec.uri, id, ExtensionAudio.streamOf(id), knownLength = length)
+            }
             // A Live Radio station's answer (headers, address after redirects) is kept for its stats.
             opened = if (active === plain) dataSpec.uri else null
             if (active === plain) com.music.spotui.radio.RadioStreamInfo.opened(dataSpec.uri, active.uri, active.responseHeaders)

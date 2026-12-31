@@ -16,6 +16,8 @@ import com.music.spotui.data.preferences.getDownloadQuality
 import com.music.spotui.data.preferences.getDownloadQualityMode
 import com.music.spotui.di.Graph
 import com.music.spotui.di.YtmRuntime
+import com.music.spotui.extensions.BuiltinAudioSources
+import com.music.spotui.extensions.BuiltinExtensions
 import com.music.spotui.extensions.Extensions
 import com.music.spotui.extensions.TrackSourceOverrides
 import com.music.spotui.extensions.YtmExtensionLookup
@@ -168,44 +170,64 @@ internal object OfflineDownloadSource {
         val preferredSource = r.sourceId.ifBlank {
             TrackSourceOverrides.downloadSourceOf(r.trackId).orEmpty()
         }.takeIf { it.isNotBlank() }
-        preferredSource?.let { triedMap[it] = Extensions.manifest(it)?.name ?: it }
-        val fetched = Extensions.download(
-            track,
-            queryQuality(quality),
-            fit = { files -> files.maxOf { downloadFit(quality, it) } },
-            bestFit = OfflineDownloader.BEST_FIT,
-            graceMs = { best -> if (best >= OfflineDownloader.BEST_FIT) GRACE_BEST_MS else GRACE_MS },
-            preferredSourceId = preferredSource,
-        ) { offers ->
-            offers.forEach { triedMap[it.extensionId] = it.name }
-            seen += offers.map { it.name }
-            val files = downloadOrder(quality, offers.map { it.files })
-            Log.i(TAG, "${meta.title}: trying ${files.size} files from ${offers.joinToString { it.name }}")
-            files.firstNotNullOfOrNull { (i, file) ->
-                if (required && !DownloadQualityPolicy.matches(quality.name, file.lossless, file.bitDepth, file.sampleRate, allowUnknown = true)) {
-                    qualityRejected = true
-                    return@firstNotNullOfOrNull null
-                }
-                tried++
-                fetchOne(
-                    r = r,
-                    meta = meta,
-                    out = out,
-                    file = file,
-                    extensionId = offers[i].extensionId,
-                    extension = offers[i].name,
-                    quality = quality,
-                    required = required,
-                    watcherScope = watcherScope,
-                    setStatus = setStatus,
-                    onQualityRejected = { qualityRejected = true },
-                    onFetchError = { fetchError = it },
-                )
-            }
+        val ytmVideoId = OfflineSongKey.ytmUri(r.trackId)?.substringAfterLast(':')
+        val prefersYtm = preferredSource == BuiltinAudioSources.YTM || preferredSource == BuiltinExtensions.YTMUSIC_ID
+        if (prefersYtm && ytmVideoId != null) {
+            fetchFromYtmSession(r, meta, ytmVideoId, out, quality, required = false, watcherScope, setStatus)?.let { return it }
+            throw Unavailable("YouTube Music session could not provide this song", listOf(TriedDownloadSource(BuiltinAudioSources.YTM, "YouTube Music")))
         }
+        preferredSource?.let { triedMap[it] = Extensions.manifest(it)?.name ?: it }
+        val hasExtensions = Extensions.hasDownloadSource()
+        val fetched = if (hasExtensions) {
+            Extensions.download(
+                track,
+                queryQuality(quality),
+                fit = { files -> files.maxOf { downloadFit(quality, it) } },
+                bestFit = OfflineDownloader.BEST_FIT,
+                graceMs = { best -> if (best >= OfflineDownloader.BEST_FIT) GRACE_BEST_MS else GRACE_MS },
+                preferredSourceId = preferredSource,
+            ) { offers ->
+                offers.forEach { triedMap[it.extensionId] = it.name }
+                seen += offers.map { it.name }
+                val files = downloadOrder(quality, offers.map { it.files })
+                Log.i(TAG, "${meta.title}: trying ${files.size} files from ${offers.joinToString { it.name }}")
+                files.firstNotNullOfOrNull { (i, file) ->
+                    if (required && !DownloadQualityPolicy.matches(quality.name, file.lossless, file.bitDepth, file.sampleRate, allowUnknown = true)) {
+                        qualityRejected = true
+                        return@firstNotNullOfOrNull null
+                    }
+                    tried++
+                    fetchOne(
+                        r = r,
+                        meta = meta,
+                        out = out,
+                        file = file,
+                        extensionId = offers[i].extensionId,
+                        extension = offers[i].name,
+                        quality = quality,
+                        required = required,
+                        watcherScope = watcherScope,
+                        setStatus = setStatus,
+                        onQualityRejected = { qualityRejected = true },
+                        onFetchError = { fetchError = it },
+                    )
+                }
+            }
+        } else null
         if (fetched != null) {
             Extensions.downloaded(fetched.extensionId, meta.title)
             return fetched
+        }
+        if (ytmVideoId != null && (YtmRuntime.signedIn || YtmStreamSave.cached(ytmVideoId) != null)) {
+            fetchFromYtmSession(r, meta, ytmVideoId, out, quality, required = hasExtensions && required, watcherScope, setStatus)?.let { return it }
+            triedMap[BuiltinAudioSources.YTM] = "YouTube Music"
+            seen += "YouTube Music"
+        }
+        YtmStreamSave.cachedPlayingStream(r.trackId)?.let { playing ->
+            fetchFromPlayingStream(r, meta, playing, out, quality, watcherScope, setStatus)?.let { return it }
+            val label = playing.source ?: playing.providerId ?: "Active stream"
+            triedMap[playing.providerId ?: "playing"] = label
+            seen += label
         }
         val triedList = triedMap.ifEmpty {
             Extensions.sources(Action.DOWNLOAD_SOURCE).filter { it.enabled }.associate { it.id to it.name }
@@ -214,6 +236,95 @@ internal object OfflineDownloadSource {
         fetchError?.let { throw FetchFailed("none of the $tried files from ${seen.joinToString()} could be fetched: ${it.message}", triedList, it) }
         if (required && qualityRejected) throw QualityUnavailable(quality.name, triedList)
         throw Unavailable("none of the $tried files from ${seen.joinToString()} could be used", triedList)
+    }
+
+    /** Downloads a YTM track directly via the active YTM session stream (reusing playback stream when cached). */
+    private suspend fun fetchFromYtmSession(
+        r: OfflineDownloader.Request,
+        meta: Meta,
+        videoId: String,
+        out: File,
+        quality: DownloadQuality,
+        required: Boolean,
+        watcherScope: CoroutineScope,
+        setStatus: suspend (String, OfflineStatus?) -> Unit,
+    ): Fetched? {
+        if (required && !DownloadQualityPolicy.matches(quality.name, losslessFlac = false, bitDepth = null, sampleRate = null)) {
+            Log.i(TAG, "${meta.title}: skipped YouTube Music session download, required ${quality.name}")
+            return null
+        }
+        val resolved = YtmStreamSave.resolveForDownload(videoId, preferOpus = true) ?: return null
+        val file = DownloadFile(
+            url = resolved.url,
+            manifest = null,
+            headers = resolved.headers,
+            format = resolved.ext,
+            bitDepth = null,
+            sampleRate = resolved.sampleRateHz,
+            sizeHint = null,
+            provider = if (resolved.usedSessionAuth) "YouTube Music (session)" else "YouTube Music",
+            isrcMatched = true,
+        )
+        return fetchOne(
+            r = r,
+            meta = meta,
+            out = out,
+            file = file,
+            extensionId = BuiltinAudioSources.YTM,
+            extension = "YouTube Music",
+            quality = quality,
+            required = required,
+            watcherScope = watcherScope,
+            setStatus = setStatus,
+            onQualityRejected = {},
+            onFetchError = { Log.w(TAG, "${meta.title}: YTM session download failed: ${it.message}") },
+        )
+    }
+
+    /** Saves the exact currently playing HTTP audio stream directly without re-querying providers. */
+    private suspend fun fetchFromPlayingStream(
+        r: OfflineDownloader.Request,
+        meta: Meta,
+        stream: app.myspoti.extensions.AudioStream,
+        out: File,
+        quality: DownloadQuality,
+        watcherScope: CoroutineScope,
+        setStatus: suspend (String, OfflineStatus?) -> Unit,
+    ): Fetched? {
+        if (stream.url.isBlank() || !stream.url.startsWith("http")) return null
+        val mime = stream.mimeType.orEmpty().lowercase(Locale.ROOT)
+        val ext = when {
+            mime.contains("flac") -> "flac"
+            mime.contains("webm") -> "webm"
+            mime.contains("opus") || mime.contains("ogg") -> "ogg"
+            mime.contains("mpeg") || mime.contains("mp3") -> "mp3"
+            else -> "m4a"
+        }
+        val file = DownloadFile(
+            url = stream.url,
+            manifest = null,
+            headers = stream.headers,
+            format = ext,
+            bitDepth = stream.bitDepth,
+            sampleRate = stream.sampleRate,
+            sizeHint = null,
+            provider = stream.source ?: "Active stream",
+            isrcMatched = true,
+        )
+        return fetchOne(
+            r = r,
+            meta = meta,
+            out = out,
+            file = file,
+            extensionId = stream.providerId ?: "playing",
+            extension = stream.source ?: "Active stream",
+            quality = quality,
+            required = false,
+            watcherScope = watcherScope,
+            setStatus = setStatus,
+            onQualityRejected = {},
+            onFetchError = { Log.w(TAG, "${meta.title}: active stream save failed: ${it.message}") },
+        )
     }
 
     /**

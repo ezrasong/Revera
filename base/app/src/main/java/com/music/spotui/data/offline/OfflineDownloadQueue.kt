@@ -14,6 +14,7 @@ import com.music.spotui.data.preferences.LyricsOfflinePref
 import com.music.spotui.data.preferences.isDownloadsEnabled
 import com.music.spotui.data.writeTextSafely
 import com.music.spotui.di.Graph
+import com.music.spotui.di.YtmRuntime
 import com.music.spotui.extensions.Extensions
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
@@ -71,14 +72,14 @@ internal object OfflineDownloadQueue {
      * Settings (instead of a list of failed songs), or no extension giving download files (where to
      * get one, for a download the user asked for). A list is only marked downloaded when this holds.
      */
-    fun ready(auto: Boolean = false): Boolean {
+    fun ready(auto: Boolean = false, forYtm: Boolean = false): Boolean {
         if (!isDownloadsEnabled(Graph.app)) {
             scope.launch(Dispatchers.Main) {
                 Toast.makeText(Graph.app, R.string.downloads_off_toast, Toast.LENGTH_LONG).show()
             }
             return false
         }
-        if (!Extensions.hasDownloadSource()) {
+        if (!Extensions.hasDownloadSource() && !(forYtm && YtmRuntime.signedIn)) {
             if (!auto) scope.launch(Dispatchers.Main) {
                 Toast.makeText(Graph.app, R.string.downloads_need_source, Toast.LENGTH_LONG).show()
             }
@@ -93,7 +94,15 @@ internal object OfflineDownloadQueue {
         auto: Boolean = false,
         sourceId: String? = null,
     ) {
-        if (!ready(auto)) return
+        val q = quality?.let { DownloadQuality.saved(it.name) }?.name.orEmpty()
+        val src = sourceId?.trim().orEmpty()
+        // Episodes go to PodcastDownloader: their id is no track id, so the download-source lookup
+        // would 404 (or worse, match an unrelated recording by title).
+        val items = songs
+            .filter { OfflineSongKey.of(it).isNotBlank() && !isEpisodeKey(OfflineSongKey.of(it)) }
+            .map { OfflineDownloader.Request.of(it).copy(quality = q, sourceId = src) }
+        val forYtm = items.isNotEmpty() && items.all { OfflineSongKey.ytmUri(it.trackId) != null }
+        if (!ready(auto, forYtm = forYtm)) return
         if (auto) {
             // Automatic downloads wait for Wi-Fi (never the user's mobile data): the next sync takes them.
             if (DataSaver.metered || !OfflineStore.isOnline(Graph.app)) {
@@ -106,13 +115,6 @@ internal object OfflineDownloadQueue {
                 Toast.makeText(Graph.app, R.string.download_on_mobile_data, Toast.LENGTH_LONG).show()
             }
         }
-        val q = quality?.let { DownloadQuality.saved(it.name) }?.name.orEmpty()
-        val src = sourceId?.trim().orEmpty()
-        // Episodes go to PodcastDownloader: their id is no track id, so the download-source lookup
-        // would 404 (or worse, match an unrelated recording by title).
-        val items = songs
-            .filter { OfflineSongKey.of(it).isNotBlank() && !isEpisodeKey(OfflineSongKey.of(it)) }
-            .map { OfflineDownloader.Request.of(it).copy(quality = q, sourceId = src) }
         enqueueAll(items)
     }
 
@@ -123,7 +125,7 @@ internal object OfflineDownloadQueue {
         sourceId: String? = null,
     ) {
         val key = OfflineSongKey.of(song)
-        if (key.isBlank() || isEpisodeKey(key) || !ready(auto = false)) return
+        if (key.isBlank() || isEpisodeKey(key) || !ready(auto = false, forYtm = OfflineSongKey.ytmUri(key) != null)) return
         cancel(key)
         val q = quality?.let { DownloadQuality.saved(it.name) }?.name.orEmpty()
         val src = sourceId?.trim().orEmpty()
@@ -138,7 +140,8 @@ internal object OfflineDownloadQueue {
             list.filter { r ->
                 // Last guard before the track download path, whatever the caller (resume, retry, list).
                 !isEpisodeKey(r.trackId) &&
-                    !OfflineStore.isDownloaded(r.trackId) && pending.putIfAbsent(r.trackId, r) == null
+                    !OfflineStore.isAlreadySaved(r.trackId, r.title, r.artist, r.durationMs) &&
+                    pending.putIfAbsent(r.trackId, r) == null
             }.also { if (it.isNotEmpty()) savePending() }
         }
         if (added.isEmpty()) return

@@ -216,6 +216,12 @@ internal fun SettingsDownloadsTab(
         },
     )
     OptionRow(
+        label = stringResource(R.string.ytm_save_on_play_title),
+        detail = stringResource(R.string.ytm_save_on_play_detail),
+        checked = com.music.spotui.data.preferences.YtmSaveOnPlayPref.on,
+        onChecked = { com.music.spotui.data.preferences.YtmSaveOnPlayPref.set(ctx, it) },
+    )
+    OptionRow(
         label = stringResource(R.string.settings_download_lyrics_title),
         detail = stringResource(R.string.settings_download_lyrics_detail),
         checked = LyricsOfflinePref.on,

@@ -162,7 +162,7 @@ data class DownloadFile(
     val lossless get() = format == "flac" || format == "dash-flac"
 
     companion object {
-        val FORMATS = setOf("flac", "dash-flac", "m4a", "mp3")
+        val FORMATS = setOf("flac", "dash-flac", "m4a", "mp3", "webm", "opus")
         const val MAX_FILES = 10
         private const val MAX_MANIFEST = 1024 * 1024
 

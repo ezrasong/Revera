@@ -114,6 +114,7 @@ object YtmRuntime {
         YtmWebPlayback.stop()
         ContextViewModel.clearCache()
         if (chosen) AccountSync.listen.stop("signed out of YouTube Music")
+        com.music.spotui.data.offline.YtmStreamSave.clear()
         ExtensionAudio.forgetAll()
         MyspotiRuntime.scope.launch {
             try { account.signOut() } catch (ce: CancellationException) { throw ce } catch (ex: Exception) {

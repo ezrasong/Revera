@@ -319,13 +319,17 @@ object ExtensionAudio {
         var completed = false
         try {
             val resolved = kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                val info = track(u)
                 Extensions.audio(
-                    track(u),
+                    info,
                     ahead = ahead,
                     allowWebSource = OfflineSongKey.ytmUri(key) == null || pinned == BuiltinAudioSources.YTM,
                     trackKey = key,
-                )
-            }?.takeIf(LosslessWifiPref::allows)?.also { ExtensionAudioCache.keep(key, it) }
+                )?.takeIf(LosslessWifiPref::allows)?.also {
+                    ExtensionAudioCache.keep(key, it)
+                    com.music.spotui.data.offline.YtmStreamSave.onExtensionStreamResolved(key, info, it, ahead)
+                }
+            }
             mine.complete(resolved)
             completed = true
             return resolved?.let(::nativeStream)

@@ -139,6 +139,20 @@ internal object ExtensionsAudioRouter {
         val answers = ConcurrentHashMap<String, PlayAttempt.Ask>()
 
         val found = HookDispatch.audioSource(asked) { (id, rt) ->
+            if (id == BuiltinExtensions.YTMUSIC_ID) {
+                val direct = try {
+                    withTimeoutOrNull(Extensions.AUDIO_MS) { YtmAudioSource.audio(track) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLog.d("ytm-direct: failed ${e.javaClass.simpleName}: ${e.message}")
+                    null
+                }
+                if (direct != null && direct.url.isNotBlank() && LosslessWifiPref.allows(direct)) {
+                    answers[id] = PlayAttempt.Ask(id, "found", System.currentTimeMillis() - t0, direct.codec)
+                    return@audioSource direct
+                }
+            }
             val a = ExtensionsHookRouter.ask(id, rt, Hook.AUDIO_SOURCE, input, timeoutMs, AudioStream::parse)
             if (a.value?.let { !LosslessWifiPref.allows(it) } == true) {
                 answers[id] = PlayAttempt.Ask(id, Outcome.Skipped().key, a.ms, "lossless or unknown format outside Wi-Fi")
@@ -169,7 +183,7 @@ internal object ExtensionsAudioRouter {
     }
 
     suspend fun audioFrom(id: String, track: TrackInfo): AudioStream? {
-        if (id == BuiltinAudioSources.YTM) return builtinAudio(track)
+        if (id == BuiltinAudioSources.YTM || id == BuiltinExtensions.YTMUSIC_ID) return builtinAudio(track)
         if (!Extensions.isReady) return null
         val rt = Extensions.runtimes[id]?.takeIf {
             Extensions._registry.value.find(id)?.enabled == true &&

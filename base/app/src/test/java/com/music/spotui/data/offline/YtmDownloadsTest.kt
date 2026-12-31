@@ -54,4 +54,20 @@ class YtmDownloadsTest {
             assertNull(OfflineStore.lyricsFile("../escape"))
         } finally { root.deleteRecursively() }
     }
+
+    @Test fun alreadySavedMatchesAcrossYtmAndSpotifyKeysByMetadata() {
+        val root = Files.createTempDirectory("ytm-match").toFile()
+        try {
+            root.resolve("audio").mkdirs(); root.resolve("audio/$key.webm").writeText("audio")
+            root.resolve("index.json").writeText(
+                "[" + JSONObject().put("id", key).put("file", "$key.webm")
+                    .put("title", "Track Name").put("artist", "Artist One, Artist Two").put("duration", 180_000) + "]"
+            )
+            OfflineStore.load(root)
+            assertTrue(OfflineStore.isAlreadySaved(key))
+            assertTrue(OfflineStore.isAlreadySaved("spotifyDifferentId", "track name", "Artist One", 182_000))
+            assertFalse(OfflineStore.isAlreadySaved("spotifyDifferentId", "Other Song", "Artist One", 180_000))
+            assertFalse(OfflineStore.isAlreadySaved("spotifyDifferentId", "Track Name", "Artist One", 250_000))
+        } finally { root.deleteRecursively() }
+    }
 }
