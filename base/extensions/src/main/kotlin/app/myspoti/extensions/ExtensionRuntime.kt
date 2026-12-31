@@ -177,6 +177,8 @@ class ExtensionRuntime(
         const val EVENT_TRACK = "track"
         /** Start, progress, pause, resume, seek, skip, end of a song (docs/extensions/API.md §3). */
         const val EVENT_PLAYBACK = "playback"
+        /** Initial/current playback session, including null when stopped. */
+        const val EVENT_PLAYBACK_STATE = "playback-state"
         /** A sign-in page ended ([AuthResult]). */
         const val EVENT_AUTH = "auth"
         /** The network is there after [Host.whenOnline]: the time to send what waited. */
@@ -191,6 +193,7 @@ class ExtensionRuntime(
             EVENT_QUEUE to Action.PLAYBACK_EVENTS,
             EVENT_TRACK to Action.PLAYBACK_EVENTS,
             EVENT_PLAYBACK to Action.PLAYBACK_EVENTS,
+            EVENT_PLAYBACK_STATE to Action.PLAYBACK_EVENTS,
             EVENT_AUTH to Action.WEBVIEW_AUTH,
             EVENT_ONLINE to Action.NETWORK,
             EVENT_SETTING to Action.SETTINGS_PAGE,

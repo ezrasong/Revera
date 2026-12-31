@@ -44,7 +44,8 @@ internal object ExtensionsEventWatchers {
 
     private val mainScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val playback = PlaybackTracker()
-    private val playbackOut = Channel<String>(256, BufferOverflow.DROP_OLDEST)
+    private data class PlaybackDelivery(val event: String, val json: String, val targets: List<ExtensionRuntime>)
+    private val playbackOut = Channel<PlaybackDelivery>(256, BufferOverflow.DROP_OLDEST)
     private var mirrorTimer: Job? = null
 
     private val arbiter = PlaybackArbiter(priority = { id ->
@@ -228,10 +229,10 @@ internal object ExtensionsEventWatchers {
     private fun watchPlayback() {
         watchQueue()
         Extensions.scope.launch {
-            for (json in playbackOut) {
-                Extensions.runtimes.forEach { (id, rt) ->
-                    if (rt.listens(ExtensionRuntime.EVENT_PLAYBACK)) {
-                        ExtensionsLifecycle.emitEvent(id, rt, ExtensionRuntime.EVENT_PLAYBACK, json, TRACK_MS)
+            for (delivery in playbackOut) {
+                delivery.targets.forEach { rt ->
+                    if (rt.listens(delivery.event) && Extensions.runtimes[rt.manifest.id] === rt) {
+                        ExtensionsLifecycle.emitEvent(rt.manifest.id, rt, delivery.event, delivery.json, TRACK_MS)
                     }
                 }
             }
@@ -239,10 +240,14 @@ internal object ExtensionsEventWatchers {
         mainScope.launch {
             var idle = 0
             var listening = false
+            val stateDelivered = IdentityHashMap<ExtensionRuntime, Long>()
             while (true) {
                 // Once a second while something plays; nothing playing (stopped for 3 s), every 3 s.
                 delay(if (idle >= 3) 3_000 else 1_000)
-                if (Extensions.runtimes.values.none { it.listens(ExtensionRuntime.EVENT_PLAYBACK) }) {
+                val listeners = Extensions.runtimes.values.filter { it.listens(ExtensionRuntime.EVENT_PLAYBACK) }
+                val stateListeners = Extensions.runtimes.values.filter { it.listens(ExtensionRuntime.EVENT_PLAYBACK_STATE) }
+                stateDelivered.keys.retainAll(stateListeners.toSet())
+                if (listeners.isEmpty() && stateListeners.isEmpty()) {
                     if (listening) {
                         playback.observe(null, System.currentTimeMillis())
                         listening = false
@@ -256,7 +261,22 @@ internal object ExtensionsEventWatchers {
                 // A blank moment between two songs is not a stop: three seconds of nothing is.
                 idle = if (snap == null) idle + 1 else 0
                 if (snap == null && idle < 3) continue
-                playback.observe(snap, System.currentTimeMillis()).forEach { playbackOut.trySend(it.toJson()) }
+                val now = System.currentTimeMillis()
+                val events = playback.observe(snap, now)
+                events.forEach {
+                    if (listeners.isNotEmpty()) playbackOut.trySend(PlaybackDelivery(ExtensionRuntime.EVENT_PLAYBACK, it.toJson(), listeners))
+                }
+                // Initial state for each runtime, then changes and a heartbeat to recover dropped deliveries.
+                // A restart is a new listener even if its extension id did not change.
+                val state = playback.state()
+                val targets = stateListeners.filter { rt ->
+                    rt !in stateDelivered || events.isNotEmpty() ||
+                        now - (stateDelivered[rt] ?: 0L) >= 10_000
+                }
+                if (targets.isNotEmpty()) {
+                    playbackOut.trySend(PlaybackDelivery(ExtensionRuntime.EVENT_PLAYBACK_STATE, state?.toJson() ?: "null", targets))
+                    targets.forEach { stateDelivered[it] = now }
+                }
             }
         }
     }

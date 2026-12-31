@@ -5,6 +5,9 @@ import app.myspoti.extensions.TrackInfo
 import com.music.spotui.extensions.PlaybackTracker.Snapshot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class PlaybackTrackerTest {
@@ -98,5 +101,46 @@ class PlaybackTrackerTest {
         val e = t.observe(snap("1", 1_000), 4_000)
         assertEquals(listOf("end", "start"), e.map { it.type })
         assertEquals("finished", e[0].reason)
+    }
+
+    @Test fun sessionSurvivesPauseAndSeekAndChangesOnRepeat() {
+        val t = PlaybackTracker()
+        val start = t.observe(snap("1", 0), 10_000).single()
+        assertTrue(start.sessionId.isNotBlank())
+        assertEquals(10_000L, start.startedAt)
+        assertTrue(start.playing)
+        val pause = t.observe(snap("1", 1_000, playing = false), 11_000).single()
+        assertEquals(start.sessionId, pause.sessionId)
+        assertFalse(pause.playing)
+        t.observe(snap("1", 198_000), 12_000)
+        val repeat = t.observe(snap("1", 0), 14_000)
+        assertEquals(start.sessionId, repeat.first().sessionId)
+        assertFalse(repeat.first().playing)
+        assertNotEquals(start.sessionId, repeat.last().sessionId)
+        assertEquals(14_000L, repeat.last().startedAt)
+    }
+
+    @Test fun snapshotIncludesPausedTrackAndDoesNotInventListeningTime() {
+        val t = PlaybackTracker()
+        assertNull(t.state())
+        val start = t.observe(snap("1", 60_000, playing = false), 100_000).single()
+        val state = t.state()!!
+        assertEquals("snapshot", state.type)
+        assertEquals(start.sessionId, state.sessionId)
+        assertEquals(100_000L, state.startedAt)
+        assertEquals(60_000L, state.positionMs)
+        assertEquals(0L, state.playedMs)
+        assertFalse(state.playing)
+        t.observe(null, 101_000)
+        assertNull(t.state())
+    }
+
+    @Test fun finalIntervalIsCountedOnceAndFinishedTrackHasNoState() {
+        val t = PlaybackTracker()
+        t.observe(snap("1", 197_000), 0)
+        val end = t.observe(snap("1", 200_000, playing = false), 3_000).single()
+        assertEquals(3_000L, end.playedMs)
+        assertFalse(end.playing)
+        assertNull(t.state())
     }
 }

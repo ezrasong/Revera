@@ -612,7 +612,10 @@ order, one at a time.
   reason,        // see below; null for progress, pause, resume
   playedMs,      // time actually played of this song so far (pauses and seeks excluded)
   origin,        // where the audio comes from: "streaming service", "download", "audio-source", "local-file"
-  providerId }   // id of the extension that supplied the file or the stream; null for streaming service
+  providerId,    // id of the extension that supplied the file or the stream; null for streaming service
+  sessionId,     // opaque listening-session id; changes on track change, repeat or restart
+  startedAt,     // UTC milliseconds when Revera first observed this session
+  playing }      // true while playing; false for pause, skip and end
 ```
 
 `origin`: `streaming service` is streaming service's own stream; `download` a song downloaded with a `download-source`
@@ -633,6 +636,28 @@ to tell its own plays from the others', for example not to scrobble twice.
 Every song that started leaves with exactly one `skip` or `end`. The players are read about once a
 second, so positions and times are within a second; three seconds with nothing playing count as a
 stop. While no extension listens to `playback`, nothing is read.
+
+`sessionId` stays the same through pauses and seeks. Scrobblers can use it to deduplicate
+submissions, and use `playedMs` for listening thresholds. `startedAt` is the observation time,
+not `timestamp - positionMs`: time before the shared tracker began observing is not counted
+as listened. If another extension was already listening, a late subscriber receives the existing
+session and its accumulated `playedMs`. Sessions are not persisted across app restarts.
+
+### `playback-state` event
+
+`myspoti.on('playback-state', function (state) { ... })` requires declared and granted
+`playback.events`. On Android it delivers an initial sampled state, including a paused track,
+to each newly started extension. It then delivers state after playback events and about every
+10 seconds (including while paused or stopped, so a dropped update can recover). The object
+has the fields above with `type: 'snapshot'`; `null`
+means playback stopped or the final track finished. It uses the same sampling and 3-second
+delivery budget as `playback`. With neither kind of listener, playback sampling stops.
+
+Use this event for presence integrations that need the current state even when enabled
+mid-track. Use `playback` for the ordered start/skip/end history used by scrobblers. Snapshot
+heartbeats are not additional listening sessions or additional listening time. A slow or busy
+extension can miss deliveries; later snapshots resynchronize its current state. Desktop hosts
+must implement playback sampling before emitting these events.
 
 ### Blocks (`trackinfo`, `home`, `search`, `menu`, `player`)
 
@@ -797,7 +822,7 @@ until the user accepts them all with the same tick.
 |---|---|---|---|---|---|
 | `playback.control` | PlayCircle | Control playback | normal | shared | `myspoti.player.play/pause/next/previous/seek`; `streaming service.player` play, pause, resume, seek, next, previous, shuffle, repeat, volume, speed, skipTo; `streaming service.devices` transfer, pullHere |
 | `playback.queue` | QueueMusic | Edit the queue | normal | shared | `streaming service.player` addToQueue, playNext, moveInQueue, removeFromQueue, clearQueue |
-| `playback.events` | GraphicEq | Know what you play | normal | shared | `myspoti.player.current()`, `myspoti.on('track' \| 'playback')`, `streaming service.player` state, queue, volume, media (`myspoti.streaming service.media`) |
+| `playback.events` | GraphicEq | Know what you play | normal | shared | `myspoti.player.current()`, `myspoti.on('track' \| 'playback' \| 'playback-state')`, `streaming service.player` state, queue, volume, media (`myspoti.streaming service.media`) |
 | `lyrics.provide` | Lyrics | Provide lyrics | normal | additive, takeover | `lyrics` hook |
 | `lyrics.romanize` | Abc | Romanize lyrics | normal | additive, takeover | `lyrics-romanize` hook |
 | `trackinfo.provide` | Info | Add song details | normal | additive, takeover | `trackinfo` hook |
@@ -890,9 +915,9 @@ A script that throws while loading fails to load, with `file:line` in the messag
 | `myspoti.apiVersion` | `1`. |
 | `myspoti.locale` | The language Myspoti shows, as a BCP 47 tag: `"fr"`, `"pt-BR"`, `"zh-TW"`. Below. |
 | `myspoti.extension` | `{ id, name, version }` from the manifest. |
-| `myspoti.features` | What this Myspoti understands beyond the first API: `audio.manifest`, `audio.expires`, `audio.quality`, `audio.ahead` (section 3, `audio-source`), `http.all`, `status` (section 3), `results` (section 3, "Outcomes"), `settings.section` (section 2: a setting's `section`, `role`, `perNetwork`), `util.sleep`, `lyrics.romanize` (section 3, `lyrics-romanize`), `attest` (section 10, only when the user granted it). Missing on an older Myspoti: test `myspoti.features && myspoti.features.indexOf(name) >= 0`. |
+| `myspoti.features` | What this Myspoti understands beyond the first API: `audio.manifest`, `audio.expires`, `audio.quality`, `audio.ahead` (section 3, `audio-source`), `http.all`, `status` (section 3), `results` (section 3, "Outcomes"), `settings.section` (section 2: a setting's `section`, `role`, `perNetwork`), `util.sleep`, `playback.sessions`, `playback.state` (Android playback session fields and state events, section 3), `lyrics.romanize` (section 3, `lyrics-romanize`), `attest` (section 10, only when the user granted it). Missing on an older Myspoti: test `myspoti.features && myspoti.features.indexOf(name) >= 0`. |
 | `myspoti.provide(hook, fn)` | Section 3. |
-| `myspoti.on('track' \| 'playback', fn)` | Section 3. Needs `playback.events`. |
+| `myspoti.on('track' \| 'playback' \| 'playback-state', fn)` | Section 3. Needs `playback.events`. |
 | `myspoti.on('auth', fn)` | Section 3, sign in. Needs `webview.auth`. |
 | `myspoti.on('online', fn)` | Section 3, waiting for the network. Needs `network`. |
 | `myspoti.auth.open({ url, callback })` | Section 3, sign in. Returns an id at once. Needs `webview.auth`. |

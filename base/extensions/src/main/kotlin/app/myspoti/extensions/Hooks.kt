@@ -139,7 +139,7 @@ data class LyricsResult(
  */
 @Serializable
 data class PlaybackEvent(
-    /** One of [TYPES]. */
+    /** One of [TYPES], or `snapshot` for the separate `playback-state` event. */
     val type: String,
     val track: TrackInfo,
     /** Where in the song, ms. */
@@ -159,6 +159,11 @@ data class PlaybackEvent(
     val origin: String = ORIGIN_SPOTIFY,
     /** The id of the extension that supplied the file or the stream; null for Spotify (or unknown). */
     val providerId: String? = null,
+    /** One listening session, stable through pause/seek, different on repeat or restart. */
+    val sessionId: String = "",
+    /** When this session was first observed, not an estimate from the seek position. */
+    val startedAt: Long = 0,
+    val playing: Boolean = false,
 ) {
     /** Every field present (`reason: null`, `shuffle: false`, `playedMs: 0`), as documented. */
     fun toJson(): String = FULL.encodeToString(serializer(), this)
