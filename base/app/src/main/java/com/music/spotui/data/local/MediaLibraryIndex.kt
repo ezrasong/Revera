@@ -9,6 +9,7 @@ internal data class MediaLibraryIndex(
     val source: MediaLibrarySource,
     val tracks: List<LocalTrack>,
     val byTitle: Map<String, List<LocalTrack>>,
+    val byCleanTitle: Map<String, List<LocalTrack>>,
     val byCatalogKey: Map<String, LocalTrack>,
     val byUri: Map<String, LocalTrack>,
     val byFileName: Map<String, LocalTrack>,
@@ -16,12 +17,34 @@ internal data class MediaLibraryIndex(
 )
 
 internal object MediaLibraryMatcher {
+    private const val DURATION_TOLERANCE_MS = 15_000L
     private val bracketKeyRegex = Regex("""\[([A-Za-z0-9_-]{8,64})]""")
+    private val artistSplitRegex = Regex("""[,;&]|\b(?:feat\.?|ft\.?|x)\b""", RegexOption.IGNORE_CASE)
+    private val noiseParenRegex = Regex(
+        """\s*[\(\[](?:(?:feat|ft)\.?\s+[^)\]]+|official\s+(?:music\s+)?(?:video|audio|lyric\s+video|visualizer)|lyric(?:s)?\s+video|explicit|clean|radio\s+edit|(?:\d{4}\s+)?remaster(?:ed)?(?:\s+\d{4})?)[\)\]]""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val trailingFeatRegex = Regex("""\s+(?:feat|ft)\.?\s+.+$""", RegexOption.IGNORE_CASE)
 
     fun extractCatalogKey(displayName: String): String? =
         bracketKeyRegex.findAll(displayName).lastOrNull()?.groupValues?.get(1)
 
     fun normalized(value: String): String = value.lowercase().filter(Char::isLetterOrDigit)
+
+    /** Normalizes a title after stripping harmless tags (`feat.`, `Official Video`, `Remaster`, `Explicit`, `Radio Edit`) and an optional `"Artist - "` prefix. */
+    fun cleanTitleNormalized(title: String, artist: String = ""): String {
+        var t = title.trim()
+        val a = artist.trim()
+        if (a.isNotEmpty() && t.startsWith("$a - ", ignoreCase = true)) {
+            t = t.substring(a.length + 3)
+        }
+        t = noiseParenRegex.replace(t, "")
+        t = trailingFeatRegex.replace(t, "")
+        return normalized(t)
+    }
+
+    fun primaryArtistNormalized(value: String): String =
+        normalized(value.split(artistSplitRegex, limit = 2).firstOrNull().orEmpty())
 
     fun buildIndex(source: MediaLibrarySource, scan: MediaLibraryScanResult): MediaLibraryIndex {
         val sortedTracks = scan.entries.values.sortedBy { it.title.lowercase() }
@@ -34,10 +57,12 @@ internal object MediaLibraryMatcher {
                 extractCatalogKey(name)?.let { key -> byCatalogKey.putIfAbsent(key, track) }
             }
         }
+        val musicTracks = sortedTracks.filterNot { it.speech }
         return MediaLibraryIndex(
             source = source,
             tracks = sortedTracks,
-            byTitle = sortedTracks.filterNot { it.speech }.groupBy { normalized(it.title) },
+            byTitle = musicTracks.groupBy { normalized(it.title) },
+            byCleanTitle = musicTracks.groupBy { cleanTitleNormalized(it.title, it.artist) }.filterKeys { it.isNotBlank() },
             byCatalogKey = byCatalogKey,
             byUri = byUri,
             byFileName = byFileName,
@@ -78,15 +103,26 @@ internal object MediaLibraryMatcher {
     ): LocalTrack? {
         val current = index ?: return null
         val normTitle = normalized(title)
+        val cleanTitle = cleanTitleNormalized(title, artist)
         val normArtist = normalized(artist)
-        if (normTitle.isBlank()) return null
-        val candidates = current.byTitle[normTitle] ?: return null
+        val normPrimaryArtist = primaryArtistNormalized(artist)
+        if (normTitle.isBlank() && cleanTitle.isBlank()) return null
+        val candidates = current.byTitle[normTitle].orEmpty().ifEmpty {
+            if (cleanTitle.isNotBlank()) current.byCleanTitle[cleanTitle].orEmpty() else emptyList()
+        }
+        if (candidates.isEmpty()) return null
         val filtered = candidates.filter { candidate ->
             val durationOk = durationMs <= 0 || candidate.durationMs <= 0 ||
-                abs(candidate.durationMs - durationMs) <= 3_000
+                abs(candidate.durationMs - durationMs) <= DURATION_TOLERANCE_MS
             val candidateArtist = normalized(candidate.artist)
+            val candidatePrimaryArtist = primaryArtistNormalized(candidate.artist)
             val artistOk = normArtist.isBlank() || candidateArtist == normArtist ||
-                candidateArtist.contains(normArtist) || normArtist.contains(candidateArtist)
+                candidateArtist.contains(normArtist) || normArtist.contains(candidateArtist) ||
+                (normPrimaryArtist.isNotBlank() && candidatePrimaryArtist.isNotBlank() && (
+                    candidatePrimaryArtist == normPrimaryArtist ||
+                        candidatePrimaryArtist.contains(normPrimaryArtist) ||
+                        normPrimaryArtist.contains(candidatePrimaryArtist)
+                    ))
             durationOk && artistOk
         }
         return filtered.singleOrNull()
