@@ -96,8 +96,18 @@ object BuiltinExtensions {
                 if (running != null && runCatching { verify(running) }.isSuccess) {
                     if (before.sha256 == running.sha256 && before.versionCode >= pkg.manifest.versionCode) return@forEach
                     if (before.versionCode < pkg.manifest.versionCode) {
-                        // A newer bundled baseline follows the same permission gate as an external update.
-                        stage(zip, pkg, manual = true)
+                        // A newer bundled built-in shipped inside this APK is already publisher-verified:
+                        // apply it automatically on startup instead of forcing a manual consent/update tap.
+                        val folder = File(Extensions.dir, id).apply { mkdirs() }
+                        File(folder, "staging.zip").delete()
+                        Extensions.writeBytesAtomically(File(folder, "package.zip"), zip)
+                        Extensions.packages[id] = pkg
+                        seeded += InstalledExtension(
+                            id, pkg.manifest.name, pkg.manifest.version, pkg.manifest.versionCode, pkg.manifest.author,
+                            pkg.sha256, pkg.manifest.asks().map { it.key }.toSet(), enabled = before.enabled,
+                            installedAt = before.installedAt, source = "builtin",
+                            accepted = Snapshot.of(pkg.manifest, null, pkg.script),
+                        )
                         return@forEach
                     }
                 }

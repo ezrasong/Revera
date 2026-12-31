@@ -10,6 +10,7 @@ import java.security.spec.PKCS8EncodedKeySpec
 import java.util.Base64
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
 internal object BuiltinExtensionPackager {
@@ -36,6 +37,12 @@ internal object BuiltinExtensionPackager {
 
         val files = collectExtensionFiles(dir, manifestText)
         val payload = buildDeterministicZip(files)
+        val target = File(out, "${dir.name}.zip")
+        // payload.zip is deterministic; reuse the existing signed archive when its contents
+        // have not changed so builds do not churn publisher.sig with a fresh ECDSA nonce.
+        if (target.isFile && hasIdenticalPayload(target, payload)) {
+            return PackagedExtension(id = id, targetName = target.name, sizeBytes = target.length().toInt())
+        }
         val sig = Signature.getInstance("SHA256withECDSA").run {
             initSign(privateKey)
             update(payload)
@@ -50,10 +57,18 @@ internal object BuiltinExtensionPackager {
         if (signed.size > MAX_PACKAGE_BYTES) {
             throw GradleException("Built-in extension ${dir.name}: package exceeds 2 MiB (${signed.size} bytes)")
         }
-        val target = File(out, "${dir.name}.zip")
         target.writeBytes(signed)
         return PackagedExtension(id = id, targetName = target.name, sizeBytes = signed.size)
     }
+
+    private fun hasIdenticalPayload(archive: File, expectedPayload: ByteArray): Boolean = runCatching {
+        ZipFile(archive).use { zip ->
+            val payloadEntry = zip.getEntry("payload.zip") ?: return@use false
+            val sigEntry = zip.getEntry("publisher.sig") ?: return@use false
+            if (sigEntry.size <= 0L) return@use false
+            zip.getInputStream(payloadEntry).use { it.readBytes() }.contentEquals(expectedPayload)
+        }
+    }.getOrDefault(false)
 
     fun loadEcPrivateKey(file: File): PrivateKey {
         val pem = file.readText(StandardCharsets.UTF_8)
