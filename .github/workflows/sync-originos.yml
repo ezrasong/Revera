@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '23 9 * * *'
   workflow_dispatch:
+    inputs:
+      stage_current:
+        description: Also test and stage an unreleased branch tip without a new upstream merge
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -26,6 +31,8 @@ jobs:
           persist-credentials: false
       - name: Merge GitHub and Forgejo into a disposable checkout
         id: merge
+        env:
+          STAGE_CURRENT: ${{ inputs.stage_current }}
         run: python3 .github/sync_originos.py
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         if: steps.merge.outputs.revision
@@ -41,18 +48,36 @@ jobs:
       - name: Test playback, control latency, the Android host and the personal package
         if: steps.merge.outputs.revision
         working-directory: base
+        env:
+          BUILD: ${{ steps.merge.outputs.build }}
         run: |
           ./gradlew :api:test :api-spotify:test :api-web:test :api-ytmusic:test \
             :extensions:test :engine:jvmTest :engine-android:testDebugUnitTest \
             :host-android:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug \
             :app:compileDebugAndroidTestKotlin -Pabis=arm64-v8a -Pkotlin.daemon.jvmargs=-Xmx3072m
-          ./gradlew :app:assembleRelease -Pabis=arm64-v8a -PoriginOsIdentity=spotify -Pkotlin.daemon.jvmargs=-Xmx3072m
+          # Use a disposable certificate. Only the owner's PC can sign installable updates.
+          export MYSPOTI_KEYSTORE="$RUNNER_TEMP/staging.p12" MYSPOTI_KEY_ALIAS=staging
+          export MYSPOTI_KEYSTORE_PASSWORD=temporary MYSPOTI_KEY_PASSWORD=temporary
+          keytool -genkeypair -keystore "$MYSPOTI_KEYSTORE" -alias staging -keyalg RSA \
+            -storepass temporary -keypass temporary -dname "CN=Staging" -validity 30
+          code=$((100105 + BUILD))
+          ./gradlew :app:assembleRelease -Pabis=arm64-v8a -PoriginOsIdentity=spotify \
+            "-PappVersionName=1.1.0-originos.$BUILD" "-PappVersionCode=$code" -Pkotlin.daemon.jvmargs=-Xmx3072m
           apk=app/build/outputs/apk/release/app-release.apk
           tools="$ANDROID_HOME/build-tools/37.0.0"
           "$tools/aapt2" dump badging "$apk" > "$RUNNER_TEMP/badging"
-          grep -F "package: name='com.spotify.music'" "$RUNNER_TEMP/badging"
+          grep -F "package: name='com.spotify.music' versionCode='$code' versionName='1.1.0-originos.$BUILD'" "$RUNNER_TEMP/badging"
           grep -Fx "native-code: 'arm64-v8a'" "$RUNNER_TEMP/badging"
           "$tools/apksigner" verify "$apk"
+      - name: Stage the tested APK for local signing
+        if: steps.merge.outputs.revision
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: originos-arm64-${{ steps.merge.outputs.tree }}-${{ steps.merge.outputs.build }}
+          path: base/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
 
   publish:
     needs: verify

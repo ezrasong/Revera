@@ -1,6 +1,7 @@
 """Merge public Revera heads in an isolated Actions checkout of OriginOS."""
 import os
 from pathlib import Path
+import re
 import subprocess
 
 TARGET = "feature/originos-edition"
@@ -65,6 +66,13 @@ def merge(name, tip):
     git("commit", "-m", f"Merge Revera {name} through {tip[:10]} into OriginOS")
 
 
+def next_build(tags):
+    builds = [int(m[1]) for tag in tags if (m := re.fullmatch(r"originos-1\.1\.0-([1-9][0-9]*)", tag))]
+    if not builds or max(builds) < 15:
+        raise SystemExit("Missing OriginOS release history")
+    return max(builds) + 1
+
+
 def main():
     if git("status", "--porcelain"):
         raise SystemExit("Sync requires a clean, disposable checkout")
@@ -82,16 +90,21 @@ def main():
         merge(name, tip)
 
     # The publisher independently recreates the tested tree on a fresh runner.
-    revision = "-".join([start, *heads, git("write-tree")])
+    tree = git("write-tree")
+    changed = git("rev-parse", "HEAD") != start
+    if not changed and os.getenv("STAGE_CURRENT") != "true" and "EXPECTED_REVISION" not in os.environ:
+        print("OriginOS already contains both Revera heads")
+        return
+    build = next_build(git("tag", "--list", "originos-*").splitlines())
+    revision = "-".join([start, *heads, tree, str(build)])
     if "EXPECTED_REVISION" in os.environ:
         if revision != os.environ["EXPECTED_REVISION"]:
-            raise SystemExit("Branch, upstream or merge result changed during testing")
-        git("push", "origin", f"HEAD:refs/heads/{TARGET}")
-    elif git("rev-parse", "HEAD") != start:
-        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as output:
-            print(f"revision={revision}", file=output)
+            raise SystemExit("Branch, upstream, release number or merge result changed during testing")
+        if changed:
+            git("push", "origin", f"HEAD:refs/heads/{TARGET}")
     else:
-        print("OriginOS already contains both Revera heads")
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf8") as output:
+            print(f"revision={revision}\ntree={tree}\nbuild={build}", file=output)
 
 
 if __name__ == "__main__":
