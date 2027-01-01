@@ -109,6 +109,15 @@ class ControlLatencyTest {
         host.release("media.ramp")
     }
 
+    @Test fun previousDoesNotWaitForTheRampReply() = time.test {
+        playing(positionMs = 200)
+        host.block("media.ramp")
+        val now = time.now()
+        player.previous()
+        assertEquals(now, host.calls.single { it.first == "player.previous" }.third)
+        host.release("media.ramp")
+    }
+
     @Test fun newTrackIsAudibleEvenWhenTheSkipReplyIsLate() = time.test {
         playing()
         host.block("player.next")
