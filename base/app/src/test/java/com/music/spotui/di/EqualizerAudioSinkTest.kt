@@ -117,7 +117,8 @@ class EqualizerAudioSinkTest {
             player.play()
             val deadline = System.nanoTime() + 10_000_000_000L
             while (pcm.sumOf { it.size } < samples.size * 2 && System.nanoTime() < deadline) {
-                shadowOf(Looper.getMainLooper()).idle()
+                // Media3 schedules the next buffer on Android uptime, which is paused in Robolectric.
+                shadowOf(Looper.getMainLooper()).idleFor(5, java.util.concurrent.TimeUnit.MILLISECONDS)
                 player.playerError?.let { throw it }
                 if (player.playbackState == Player.STATE_ENDED) break
                 Thread.sleep(5)
