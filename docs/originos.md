@@ -104,4 +104,8 @@ Settings → App → Playback diagnostics shows the last local timings per contr
 
 ## Update from upstream
 
-Keep `upstream` pointed at `https://github.com/caruno-git/Revera.git` and `origin` at the personal fork. Fetch and merge `upstream/main` into `feature/originos-edition`. Recheck the player bridge and recovery fixtures after Web Player changes. Rerun the workflow, rebuild your packages with the same signing key and a higher version code, and repeat the Vivo smoke test after Android System WebView or OriginOS updates.
+[Sync Revera into OriginOS](https://github.com/ezrasong/sonolyth/actions/workflows/sync-originos.yml) runs daily at 09:23 UTC. To check sooner, select **Run workflow** on `main`. The workflow checks both [GitHub](https://github.com/caruno-git/Revera) and [Forgejo](https://revera.caruno.wtf/carunodev/Revera) and updates `feature/originos-edition`.
+
+The [sync script](https://github.com/ezrasong/sonolyth/blob/main/.github/sync_originos.py) keeps the complete OriginOS versions of protected files, including playback, updates, package identity and regression tests. Review upstream changes to these files separately. The merge log lists each file kept. Add new personal files to the protection list on `main` when they need the same treatment.
+
+The workflow checks the Android debug build, unit tests, instrumentation compilation and a test-signed Spotify ARM64 build. A separate job recreates the tested tree before pushing. Unresolved conflicts, failed checks or a changed revision stop publication. After resolving a conflict locally, rerun the checks and verify the Vivo surfaces when playback or WebView behavior changes. Personal release signing and installation stay local.
