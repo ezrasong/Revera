@@ -1,0 +1,55 @@
+name: Publish OriginOS release
+
+on:
+  workflow_run:
+    workflows: ["Sync Revera into OriginOS"]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: '11,41 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Sign and verify the latest trusted staging APK without publishing
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: originos-publisher
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository_id == '1495083747' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: originos-release
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          packages: 'build-tools;37.0.0'
+      - name: Sign and publish the next OriginOS build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry_run == true }}
+          ORIGINOS_KEYSTORE_BASE64: ${{ secrets.ORIGINOS_KEYSTORE_BASE64 }}
+          ORIGINOS_KEYSTORE_PASSWORD: ${{ secrets.ORIGINOS_KEYSTORE_PASSWORD }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            python3 -B .github/originos/publish.py --dry-run
+          else
+            python3 -B .github/originos/publish.py
+          fi

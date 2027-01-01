@@ -55,7 +55,7 @@ jobs:
             :extensions:test :engine:jvmTest :engine-android:testDebugUnitTest \
             :host-android:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug \
             :app:compileDebugAndroidTestKotlin -Pabis=arm64-v8a -Pkotlin.daemon.jvmargs=-Xmx3072m
-          # Use a disposable certificate. Only the owner's PC can sign installable updates.
+          # Use a disposable staging certificate. The GitHub publisher re-signs installable updates.
           export MYSPOTI_KEYSTORE="$RUNNER_TEMP/staging.p12" MYSPOTI_KEY_ALIAS=staging
           export MYSPOTI_KEYSTORE_PASSWORD=temporary MYSPOTI_KEY_PASSWORD=temporary
           keytool -genkeypair -keystore "$MYSPOTI_KEYSTORE" -alias staging -keyalg RSA \
@@ -69,7 +69,7 @@ jobs:
           grep -F "package: name='com.spotify.music' versionCode='$code' versionName='1.1.0-originos.$BUILD'" "$RUNNER_TEMP/badging"
           grep -Fx "native-code: 'arm64-v8a'" "$RUNNER_TEMP/badging"
           "$tools/apksigner" verify "$apk"
-      - name: Stage the tested APK for local signing
+      - name: Stage the tested APK for the release publisher
         if: steps.merge.outputs.revision
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

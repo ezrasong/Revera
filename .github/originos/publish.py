@@ -1,9 +1,11 @@
-"""Publish one verified sync from the owner's Windows account. No checkout is executed."""
+"""Publish one verified OriginOS sync from GitHub Actions."""
 
+import argparse
 from datetime import datetime
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -11,11 +13,13 @@ import subprocess
 import tempfile
 import zipfile
 
+import sign as signing
+
 REPO = "ezrasong/sonolyth"
 REPO_ID = 1495083747
 WORKFLOW = "sync-originos.yml"
 BRANCH = "feature/originos-edition"
-APK = "Spotify-OriginOS-arm64.apk"
+APK = signing.APK
 HERE = Path(__file__).resolve().parent
 
 
@@ -53,16 +57,38 @@ def trusted(run, jobs):
     )
 
 
+def trusted_run(run_id):
+    path = f"actions/runs/{run_id}"
+    return trusted(api(path), api(path + "/jobs")["jobs"])
+
+
 def candidate(tree, build):
     name = f"originos-arm64-{tree}-{build}"
     artifacts = api(f"actions/artifacts?name={name}")["artifacts"]
     for item in artifacts:
         if item["expired"] or item["name"] != name:
             continue
-        path = f"actions/runs/{item['workflow_run']['id']}"
-        if trusted(api(path), api(path + "/jobs")["jobs"]):
+        if trusted_run(item["workflow_run"]["id"]):
             return item
     return None
+
+
+def latest_trusted_artifact(tree):
+    prefix = f"originos-arm64-{tree}-"
+    artifacts = api("actions/artifacts?per_page=100")["artifacts"]
+    matches = []
+    for item in artifacts:
+        if item["expired"] or not item["name"].startswith(prefix):
+            continue
+        build = item["name"][len(prefix):]
+        if not build.isdigit():
+            continue
+        if trusted_run(item["workflow_run"]["id"]):
+            matches.append((int(build), item))
+    if not matches:
+        return None
+    build, item = max(matches, key=lambda pair: pair[0])
+    return build, item
 
 
 def extract(item, data, dest):
@@ -76,6 +102,16 @@ def extract(item, data, dest):
             raise ValueError("Unexpected APK size")
         with archive.open(info) as source, dest.open("xb") as output:
             shutil.copyfileobj(source, output)
+
+
+def sign_candidate(item, directory, build):
+    encoded = os.environ.get("ORIGINOS_KEYSTORE_BASE64", "")
+    password = signing.password_from_secret(os.environ.get("ORIGINOS_KEYSTORE_PASSWORD", ""))
+    keystore = signing.decode_keystore(encoded, Path(directory) / "signing.p12")
+    staging = Path(directory) / "staged.apk"
+    data = gh("api", f"repos/{REPO}/actions/artifacts/{item['id']}/zip")
+    extract(item, data, staging)
+    return signing.sign_apk(staging, Path(directory), build, keystore, password)
 
 
 def publish(revision, directory, notes):
@@ -107,7 +143,46 @@ def publish(revision, directory, notes):
         raise ValueError("Published release verification failed")
 
 
-def main():
+def dry_run_candidate():
+    branch = api(f"commits/{BRANCH}")
+    latest = api("releases/latest")
+    trees = [branch["commit"]["tree"]["sha"]]
+    match = re.fullmatch(r"originos-1\.1\.0-([1-9][0-9]*)", latest["tag_name"])
+    if match:
+        released = api(f"commits/{latest['tag_name']}")
+        trees.append(released["commit"]["tree"]["sha"])
+    for tree in dict.fromkeys(trees):
+        found = latest_trusted_artifact(tree)
+        if found:
+            return found
+    return None
+
+
+def dry_run():
+    found = dry_run_candidate()
+    if not found:
+        raise RuntimeError("No trusted OriginOS staging artifact is available for a dry run.")
+    build, item = found
+    with tempfile.TemporaryDirectory() as tmp:
+        apk, checksum = sign_candidate(item, Path(tmp), build)
+        digest = hashlib.sha256(apk.read_bytes()).hexdigest()
+        if checksum.read_text(encoding="ascii").strip() != f"{digest}  {APK}":
+            raise ValueError("Checksum file did not match the signed APK")
+        print(
+            f"Dry run passed: signed and verified build {build} from trusted artifact {item['id']}. "
+            f"Nothing was published. SHA-256 {digest}"
+        )
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dry-run", action="store_true", help="Sign a trusted artifact without publishing")
+    args = parser.parse_args(argv)
+
+    if args.dry_run:
+        dry_run()
+        return
+
     revision = target()
     if not revision:
         print("Already released")
@@ -119,12 +194,7 @@ def main():
         return
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
-        staging = directory / "staged.apk"
-        data = gh("api", f"repos/{REPO}/actions/artifacts/{item['id']}/zip")
-        extract(item, data, staging)
-        subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-File",
-                        str(HERE / "sign.ps1"), "-Candidate", str(staging),
-                        "-OutputDirectory", tmp, "-Build", str(build)], check=True, timeout=180)
+        sign_candidate(item, directory, build)
         publish(revision, directory, f"Synced Revera with the OriginOS player. "
                 f"[Changes](https://github.com/{REPO}/compare/originos-1.1.0-{build-1}...{revision[0]})")
 
