@@ -9,6 +9,31 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UpdateCheckerTest {
+    private fun publicRelease(tag: String, asset: String = "Spotify-OriginOS-arm64.apk") =
+        JSONObject().put("tag_name", tag).put("html_url", "https://example.org/other")
+            .put("assets", org.json.JSONArray().put(JSONObject().put("name", asset)))
+
+    @Test fun publicOriginOsOffersOnlyNewerBuildsAndOpensTheForkPage() {
+        val release = checkNotNull(UpdateChecker.newestOriginOs(listOf(
+            publicRelease("originos-1.1.0-15"), publicRelease("originos-1.1.0-9"),
+        )))
+        assertEquals("1.1.0-originos.15", release.version)
+        assertEquals("https://github.com/ezrasong/sonolyth/releases/tag/originos-1.1.0-15", release.pageUrl)
+        assertEquals("", release.apkUrl)
+        assertTrue(UpdateChecker.isUpdate(release, "1.1.0-originos.14", 100119))
+        assertFalse(UpdateChecker.isUpdate(release, "1.1.0-originos.15", 100120))
+        assertFalse(UpdateChecker.isUpdate(release, "1.2.0-originos.1", 100121))
+    }
+
+    @Test fun publicOriginOsIgnoresOtherPackagesAndUnpublishedBuilds() {
+        assertEquals(null, UpdateChecker.newestOriginOs(listOf(
+            publicRelease("v1.2.0"), publicRelease("originos-1.2.0-1/other"),
+            publicRelease("originos-1.2.0-2", "Revera-ARMv8.apk"),
+            publicRelease("originos-1.2.0-3").put("draft", true),
+            publicRelease("originos-1.2.0-4").put("prerelease", true),
+        )))
+    }
+
     @Test fun personalUpdateUsesTheSameFeedAndOrdersByAndroidVersionCode() {
         val base = "https://updates.example.test/private/".toHttpUrl()
         val manifest = JSONObject().put("packageName", "com.spotify.music")

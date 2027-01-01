@@ -125,7 +125,7 @@ internal fun AppUpdatePrompt(releaseState: MutableState<UpdateChecker.Release?>)
                 AppUpdater.State.NeedsPermission -> R.string.update_allow
                 is AppUpdater.State.Failed ->
                     if (byHand && r.pageUrl.isNotBlank()) R.string.sys_update_open_page else R.string.update_retry
-                else -> R.string.version_sunsetting_dialog_cta_update
+                else -> if (r.apkUrl.isBlank()) R.string.sys_update_open_page else R.string.version_sunsetting_dialog_cta_update
             },
         ),
         onUpdate = {

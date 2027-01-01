@@ -13,9 +13,9 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /**
- * Checks Forgejo releases on the direct update host.
- * Automatic checks at most once an hour (launch/resume) and every 6 h while open. The release's
- * APK is downloaded and installed in the app ([AppUpdater]).
+ * Checks the configured private feed, public OriginOS releases or the upstream channel.
+ * Automatic checks at most once an hour (launch/resume) and every 6 h while open. Public OriginOS
+ * releases open on GitHub. Configured direct feeds use [AppUpdater].
  */
 object UpdateChecker {
     /** [apkUrl]: the release's signed APK; blank when the release has none (then its page opens). */
@@ -24,7 +24,16 @@ object UpdateChecker {
         val versionCode: Long = 0, val sha256: String? = null,
     )
 
-    private val source = BuildConfig.PERSONAL_UPDATE_URL.ifEmpty { BuildConfig.UPDATE_BASE_URL }
+    private const val ORIGINOS_FEED = "https://api.github.com/repositories/1495083747/releases?per_page=20"
+    private val originTag = Regex("""originos-([0-9]+\.[0-9]+\.[0-9]+)-([0-9]+)""")
+    private val source by lazy {
+        when {
+            personal -> BuildConfig.PERSONAL_UPDATE_URL
+            BuildConfig.APPLICATION_ID == "com.spotify.music" && !BuildConfig.DEBUG &&
+                "-originos." in BuildConfig.VERSION_NAME && "arm64-v8a" in deviceAbis -> ORIGINOS_FEED
+            else -> BuildConfig.UPDATE_BASE_URL
+        }
+    }
     private val personal = BuildConfig.PERSONAL_UPDATE_URL.isNotEmpty()
 
     /** Launch / resume check: not more often than this (releases can come several a day). */
@@ -112,28 +121,40 @@ object UpdateChecker {
     }
 
     private fun fetch(repo: String, force: Boolean): Fetch = try {
-        if (personal) fetchPersonal(repo.toHttpUrl(), force) else fetchForgejo(repo, force)
+        if (personal) fetchPersonal(repo.toHttpUrl(), force) else fetchReleases(repo, force)
     } catch (e: Exception) { Log.w("UpdateChecker", "release check failed: ${e.javaClass.simpleName}"); Fetch.Err(false) }
 
-    private fun fetchForgejo(repo: String, force: Boolean): Fetch {
-        // Stable builds follow "latest", which never includes pre-releases. A beta build
-        // reads the list: the newest beta, compared with [isNewer].
-        // Both channels read the list: the repository also carries Myspoti's releases (2.x, whose
-        // "latest" is one of them), never this app's.
+    private fun fetchReleases(repo: String, force: Boolean): Fetch {
+        val endpoint = if (repo == ORIGINOS_FEED) repo else "$repo/api/v1/repos/carunodev/Revera/releases?limit=20"
         val bust = if (force) "&_=${System.currentTimeMillis()}" else ""
-        val url = "$repo/api/v1/repos/carunodev/Revera/releases?limit=20$bust"
+        val url = "$endpoint$bust"
         val request = Request.Builder().url(url).header("Accept", "application/json")
             .apply { if (force) { header("Cache-Control", "no-cache, no-store, max-age=0"); header("Pragma", "no-cache") } }.build()
         return http.newCall(request).execute().use { r ->
             if (!r.isSuccessful) return@use Fetch.Err(r.code == 429 || (r.code == 403 && r.header("x-ratelimit-remaining") == "0"))
             val text = r.body.byteStream().readBoundedBytes(MAX_RELEASES_BYTES).decodeToString()
             val list = org.json.JSONArray(text).let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } }
+            if (repo == ORIGINOS_FEED) return@use Fetch.Ok(newestOriginOs(list))
             // Betas and releases are two apps (different package names, one cannot update the
             // other): each one is offered its own channel only.
             // A pre-release that is not a version of the app (a test build's tag) is never offered.
             Fetch.Ok(newest(list, directBase = repo))
         }
     }
+
+    // Public releases have no Android version code in their metadata. Offer the release
+    // page only, and leave APK selection and installation to the user and Android.
+    internal fun newestOriginOs(releases: List<JSONObject>): Release? = releases.mapNotNull { item ->
+        if (item.optBoolean("draft") || item.optBoolean("prerelease")) return@mapNotNull null
+        val tag = item.optString("tag_name")
+        val (version, build) = originTag.matchEntire(tag)?.destructured ?: return@mapNotNull null
+        val assets = item.optJSONArray("assets") ?: return@mapNotNull null
+        if ((0 until assets.length()).none {
+                assets.optJSONObject(it)?.optString("name") == "Spotify-OriginOS-arm64.apk"
+            }) return@mapNotNull null
+        Release("$version-originos.$build", "https://github.com/ezrasong/sonolyth/releases/tag/$tag",
+            cleanNotes(item.optString("body")))
+    }.reduceOrNull { best, next -> if (isNewer(next.version, best.version)) next else best }
 
     private fun fetchPersonal(base: okhttp3.HttpUrl, force: Boolean): Fetch {
         val request = Request.Builder().url(checkNotNull(base.resolve("latest.json")))

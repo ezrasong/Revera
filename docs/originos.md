@@ -65,6 +65,12 @@ $serial = Read-Host 'ADB device serial'
 .\tools\build_originos.ps1 -Identity spotify -VersionName 1.1.0-originos.2 -UpdateDevice $serial
 ```
 
+### Public update prompts
+
+Starting with the first build containing this change, ARM64 Spotify releases without a private feed check [Sonolyth releases](https://github.com/ezrasong/sonolyth/releases). Install that first build manually. Checks are on by default at launch or resume (at most hourly after success) and every six hours while open. **Later** hides that version until you check manually in **Settings > About**. **Open page** takes you to the release to download and install the APK.
+
+Publish a stable release tagged like `originos-1.1.0-16` with a matching `1.1.0-originos.16` version name, a higher Android version code and `Spotify-OriginOS-arm64.apk` signed with the same key. Merging source alone does not publish an update. Private builds use only their configured feed.
+
 ### In-app updates from the PC
 
 On a Spotify build with the private feed configured, open **Settings → About → Check for updates** and choose **Update**. Android asks for confirmation and may ask you to allow installs from Spotify once. The PC must be online and reachable from the phone on the private network.
