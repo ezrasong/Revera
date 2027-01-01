@@ -1,0 +1,71 @@
+name: Sync Revera into OriginOS
+
+on:
+  schedule:
+    - cron: '23 9 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: originos-upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository_id == '1495083747' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      revision: ${{ steps.merge.outputs.revision }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Merge GitHub and Forgejo into a disposable checkout
+        id: merge
+        run: python3 .github/sync_originos.py
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        if: steps.merge.outputs.revision
+        with:
+          distribution: temurin
+          java-version: |
+            17
+            21
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        if: steps.merge.outputs.revision
+        with:
+          packages: 'platforms;android-37.0 build-tools;37.0.0'
+      - name: Test playback, control latency, the Android host and the personal package
+        if: steps.merge.outputs.revision
+        working-directory: base
+        run: |
+          ./gradlew :api:test :api-spotify:test :api-web:test :api-ytmusic:test \
+            :extensions:test :engine:jvmTest :engine-android:testDebugUnitTest \
+            :host-android:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug \
+            :app:compileDebugAndroidTestKotlin -Pabis=arm64-v8a -Pkotlin.daemon.jvmargs=-Xmx3072m
+          ./gradlew :app:assembleRelease -Pabis=arm64-v8a -PoriginOsIdentity=spotify -Pkotlin.daemon.jvmargs=-Xmx3072m
+          apk=app/build/outputs/apk/release/app-release.apk
+          tools="$ANDROID_HOME/build-tools/37.0.0"
+          "$tools/aapt2" dump badging "$apk" > "$RUNNER_TEMP/badging"
+          grep -F "package: name='com.spotify.music'" "$RUNNER_TEMP/badging"
+          grep -Fx "native-code: 'arm64-v8a'" "$RUNNER_TEMP/badging"
+          "$tools/apksigner" verify "$apk"
+
+  publish:
+    needs: verify
+    if: needs.verify.outputs.revision
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: Recreate and fast-forward to the tested merge
+        env:
+          EXPECTED_REVISION: ${{ needs.verify.outputs.revision }}
+        run: python3 .github/sync_originos.py
