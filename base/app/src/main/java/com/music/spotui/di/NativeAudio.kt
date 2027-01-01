@@ -377,7 +377,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
                     if (engine?.waitingForMusic == true) break
                     val generation = engine?.adGeneration
                     val from = engine?.now?.value?.uri
-                    if ((!SongPlayer.hasSongAfter() && engine?.hasNoPlayingNext() == true) && startNativeSongRadio(from, engine?.now?.value?.contextUri)) {
+                    if ((!SongPlayer.hasNonAutoplaySongAfter() && engine?.hasNoNonAutoplayNext() == true) && startNativeSongRadio(from, engine?.now?.value?.contextUri)) {
                         continue
                     }
                     if (delta > 1) {
@@ -487,7 +487,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
     private fun startNativeSongRadio(seedUri: String?, fallbackContextUri: String? = null, ended: Boolean = false): Boolean {
         val seed = seedUri?.takeIf { it.startsWith("spotify:track:") } ?: return false
         if (!com.music.spotui.data.preferences.AutoplayPref.on) return false
-        if (com.music.spotui.data.DataSaver.active) return false
+        if (com.music.spotui.data.DataSaver.active || MyspotiRuntime.spotify.jam.session.value != null) return false
         if (SongPlayer.repeatMode.value != LocalRepeat.OFF) return false
         val now = System.currentTimeMillis()
         if (seed == lastNativeRadioSeed && now - lastNativeRadioAt < 8_000L) return false
@@ -501,22 +501,13 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
             runCatching {
                 fun stillValid() = request.isActive && engine === e && on && !mirrors && !e.remoteOwner() &&
                     com.music.spotui.data.preferences.AutoplayPref.on && lastPauseAt <= now &&
+                    MyspotiRuntime.spotify.jam.session.value == null &&
                     (e.now.value?.uri == seed || e.now.value == parked) && SongPlayer.repeatMode.value == LocalRepeat.OFF
                 if (!stillValid()) return@runCatching
                 log("autoplay (native): starting song radio for $seed")
-                val radio = kotlinx.coroutines.withTimeout(10_000L) {
-                    MyspotiRuntime.spotify.extras.radio(seed)
-                        ?: fallbackContextUri?.takeIf {
-                            it.startsWith("spotify:playlist:") || it.startsWith("spotify:album:") || it.startsWith("spotify:artist:")
-                        }?.let { MyspotiRuntime.spotify.extras.radio(it) }
-                } ?: error("radio unavailable")
+                val plan = resolveRadioContinuation(seed, fallbackContextUri, SongPlayer.engineQueue.value.current)
                 if (!stillValid()) return@runCatching
-                val tracks = kotlinx.coroutines.withTimeout(10_000L) {
-                    MyspotiRuntime.spotify.playlists.tracks(radio, 0, 30).items
-                }.filter { item -> item.uri != seed && item.uri.startsWith("spotify:track:") }
-                if (!stillValid()) return@runCatching
-                val first = SongPlayer.autoplayHistory.next(seed, tracks.map { it.uri }) ?: error("no new radio tracks")
-                e.play(radio, first)
+                e.play(plan.contextUri, plan.firstUri, order = plan.order, shuffle = if (plan.order != null) false else null)
             }.onFailure { t ->
                 log("autoplay (native) failed: ${t.javaClass.simpleName}: ${t.message}")
             }

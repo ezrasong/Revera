@@ -12,6 +12,7 @@ import android.os.Build
 import android.provider.Settings
 import app.myspoti.engine.BuildConfig
 import app.myspoti.engine.R
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -54,12 +55,8 @@ object AppUpdater {
     private const val ACTION = "app.myspoti.UPDATE_STATUS"
     private const val MAX_REDIRECTS = 5
     private val http by lazy {
-        OkHttpClient.Builder()
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
-            .build()
+        OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+            .connectTimeout(20, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).writeTimeout(20, TimeUnit.SECONDS).build()
     }
     private val personalHttp by lazy { PersonalUpdateFeed.client(http.newBuilder()) }
 
@@ -93,7 +90,7 @@ object AppUpdater {
             // The installer session holds its own copy once committed; a failed download left a partial one.
             runCatching { apk.delete() }
             result.exceptionOrNull()?.let {
-                if (it is kotlinx.coroutines.CancellationException) { _state.value = State.Idle; throw it }
+                if (it is CancellationException) { _state.value = State.Idle; throw it }
                 android.util.Log.w("AppUpdater", "Update failed (${it.javaClass.simpleName})")
                 _state.value = if (it is ApkSignatureMismatch) {
                     State.Failed(app.getString(R.string.sys_update_conflict), onlyByHand = true)
@@ -133,7 +130,7 @@ object AppUpdater {
             else UpdateChecker.validateDirectApkUrl(release.apkUrl, release.version, BuildConfig.UPDATE_BASE_URL)
         var current = validated.toHttpUrlOrNull()
             ?: throw IOException("Refused untrusted update APK URL")
-        val dir = file.parentFile!!.apply { mkdirs() }
+        val dir = (file.parentFile ?: throw IOException("Missing update cache directory")).apply { mkdirs() }
         dir.listFiles()?.forEach { it.delete() }
         var redirects = 0
         while (true) {

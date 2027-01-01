@@ -36,11 +36,15 @@ object ExtStreamCache {
     class Factory(private val context: Context) : DataSource.Factory {
         private val plain = OfflineCrypto.Factory(context)
         private val viaCache by lazy { cached(context) }
-        override fun createDataSource(): DataSource = Routing(plain.createDataSource()) { viaCache.createDataSource() }
+        override fun createDataSource(): DataSource = Routing(context.applicationContext, plain.createDataSource()) { viaCache.createDataSource() }
     }
 
     /** Opens [cachedSource] for an extension's song, [plain] for the rest. */
-    private class Routing(private val plain: DataSource, private val cachedSource: () -> DataSource) : DataSource {
+    private class Routing(
+        private val context: Context,
+        private val plain: DataSource,
+        private val cachedSource: () -> DataSource,
+    ) : DataSource {
         private var cache: DataSource? = null
         private var active: DataSource = plain
         private val listeners = mutableListOf<TransferListener>()
@@ -68,6 +72,10 @@ object ExtStreamCache {
                 (cache ?: cachedSource().also { c -> listeners.forEach(c::addTransferListener); cache = c })
             else plain
             val length = active.open(dataSpec)
+            // Save directly from the active ExoPlayer buffer (zero duplicate downloads).
+            extensionId?.let { id ->
+                PlaybackBufferSaver.observe(context, dataSpec.uri, id, ExtensionAudio.streamOf(id), knownLength = length)
+            }
             // A Live Radio station's answer (headers, address after redirects) is kept for its stats.
             opened = if (active === plain) dataSpec.uri else null
             if (active === plain) com.music.spotui.radio.RadioStreamInfo.opened(dataSpec.uri, active.uri, active.responseHeaders)
@@ -89,7 +97,7 @@ object ExtStreamCache {
         }
         override fun getUri(): Uri? = active.uri
         override fun getResponseHeaders(): Map<String, List<String>> = active.responseHeaders
-        override fun close() { opened = null; active.close() }
+        override fun close() { opened = null; extensionId = null; active.close() }
     }
 
     /** Encoded file identity, deliberately not the track-level analysis identity. */
@@ -139,10 +147,8 @@ object ExtStreamCache {
      * [keepGoing] false stops it. Returns newly written bytes.
      */
     fun cacheAhead(
-        context: Context,
-        uri: Uri,
-        maxBytes: Long = com.music.spotui.data.AppStorage.mediaCacheLimit() / 2,
-        keepGoing: () -> Boolean,
+        context: Context, uri: Uri,
+        maxBytes: Long = com.music.spotui.data.AppStorage.mediaCacheLimit() / 2, keepGoing: () -> Boolean,
     ): Long {
         if (uri.scheme != ExtensionAudio.SCHEME || maxBytes <= 0L) return 0L
         val cap = minOf(maxBytes, com.music.spotui.data.AppStorage.mediaCacheLimit() / 2)
@@ -152,11 +158,12 @@ object ExtStreamCache {
         val writer = CacheWriter(cached(context).createDataSource(), spec, null) { _, _, newBytesCached ->
             if (newBytesCached > 0L) newlyCached += newBytesCached
         }
+        val done = java.util.concurrent.CountDownLatch(1)
         val watch = Thread {
-            while (keepGoing()) runCatching { Thread.sleep(250) }.onFailure { return@Thread }
+            while (keepGoing()) if (runCatching { done.await(250L, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrElse { return@Thread }) return@Thread
             writer.cancel()
         }.apply { isDaemon = true; name = "ext-cache-watch"; start() }
-        try { writer.cache() } finally { watch.interrupt() }
+        try { writer.cache() } finally { done.countDown(); watch.interrupt() }
         return newlyCached
     }
 }

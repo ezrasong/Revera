@@ -148,4 +148,45 @@ class YtmParseTest {
         assertTrue(YtmParse.rows(JsonObject(emptyMap())).isEmpty())
         assertFalse(YtmParse.search(JsonObject(emptyMap())).isNotEmpty())
     }
+
+    @Test fun `unlinked fallback skips localized item type labels and separators`() {
+        val row = Json.parseToJsonElement(
+            """
+            {
+              "playlistItemData": { "videoId": "vidRU000001" },
+              "flexColumns": [
+                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": "Песня" }] } } },
+                { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [
+                  { "text": "Композиция" },
+                  { "text": " • " },
+                  { "text": "Кино" },
+                  { "text": " • " },
+                  { "text": "3:45" }
+                ] } } }
+              ]
+            }
+            """.trimIndent(),
+        ).jsonObject
+        val song = (YtmParse.row(row) as Item.Song).track
+        assertEquals("Кино", song.artists.single().name)
+
+        val watchNext = Json.parseToJsonElement(
+            """
+            {
+              "playlistPanelVideoRenderer": {
+                "videoId": "vidRU000002",
+                "title": { "runs": [{ "text": "Песня 2" }] },
+                "longBylineText": { "runs": [
+                  { "text": "Song" },
+                  { "text": " • " },
+                  { "text": "Би-2" }
+                ] },
+                "lengthText": { "runs": [{ "text": "4:01" }] }
+              }
+            }
+            """.trimIndent(),
+        ).jsonObject
+        val nextTrack = YtmParse.watchNextTrack("vidRU000002", watchNext)!!
+        assertEquals("Би-2", nextTrack.artists.single().name)
+    }
 }

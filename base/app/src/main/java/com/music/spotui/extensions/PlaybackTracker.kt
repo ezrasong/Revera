@@ -30,6 +30,8 @@ class PlaybackTracker(
     private var at = 0L
     private var played = 0L
     private var nextProgress = progressEveryMs
+    private var sessionId = ""
+    private var startedAt = 0L
     /** The current song already ended (the queue stopped on its last song): it does not leave again. */
     private var ended = false
     /** The last next / previous the user asked for, and when (a skip's direction). */
@@ -72,7 +74,6 @@ class PlaybackTracker(
         if (kotlin.math.abs(delta) > SEEK_MS) out += event("seek", s, now, if (delta > 0) "forward" else "backward")
         if (before.playing && !s.playing && nearEnd(s)) {
             // The queue stopped at the end of its last song.
-            played += elapsed.coerceAtMost(s.positionMs)
             out += event("end", s, now, "finished")
             cur = s; at = now; ended = true
             return out
@@ -94,8 +95,13 @@ class PlaybackTracker(
         at = now
         played = 0
         nextProgress = progressEveryMs
+        sessionId = java.util.UUID.randomUUID().toString()
+        startedAt = now
         out += event("start", s, now, reason)
     }
+
+    /** Current sampled state for late subscribers; never invents listening time before observation. */
+    fun state(): PlaybackEvent? = cur?.takeUnless { ended }?.let { event("snapshot", it, at) }
 
     /** The leaving event of [before]; answers the next song's start reason. */
     private fun leave(before: Snapshot, next: Snapshot?, now: Long, out: MutableList<PlaybackEvent>): String {
@@ -119,6 +125,8 @@ class PlaybackTracker(
         type = type, track = s.track, positionMs = s.positionMs.coerceAtLeast(0), durationMs = s.durationMs, timestamp = now,
         source = s.source, contextUri = s.contextUri, shuffle = s.shuffle, reason = reason, playedMs = played,
         origin = s.origin, providerId = s.providerId,
+        sessionId = sessionId, startedAt = startedAt,
+        playing = s.playing && type != "end" && type != "skip",
     )
 
     companion object {

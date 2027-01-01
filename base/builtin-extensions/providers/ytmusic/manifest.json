@@ -1,8 +1,8 @@
 {
   "id": "app.revera.builtin.provider.ytmusic",
   "name": "YouTube Music",
-  "version": "1.0.2",
-  "versionCode": 3,
+  "version": "1.0.3",
+  "versionCode": 4,
   "author": "Revera",
   "description": "Built-in YouTube Music provider (home, search, library, playback, lyrics, settings). Based on Myspoti (GPL-3.0).",
   "homepage": "https://revera.caruno.wtf/carunodev/Revera",
@@ -38,6 +38,10 @@
     {
       "name": "audio.source",
       "why": "Resolve YouTube Music tracks for playback"
+    },
+    {
+      "name": "download.source",
+      "why": "Download YouTube Music tracks using your active session"
     },
     {
       "name": "lyrics.provide",
@@ -85,6 +89,7 @@
         "provider.api": "Главная, поиск, библиотека и аккаунт YouTube Music",
         "network": "Запросы к API YouTube Music с вашей сессией",
         "audio.source": "Подбор треков YouTube Music для воспроизведения",
+        "download.source": "Загрузка треков YouTube Music через вашу сессию",
         "lyrics.provide": "Тексты песен из YouTube Music",
         "settings.page": "Управление аккаунтом и параметрами YouTube Music"
       },

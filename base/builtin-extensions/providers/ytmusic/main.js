@@ -103,14 +103,108 @@ function extractVideoId(r) {
   return (ov && typeof ov.videoId === 'string') ? ov.videoId : null;
 }
 
+var ITEM_TYPE_LABELS = {
+  song: true, video: true, single: true, album: true, ep: true, playlist: true, podcast: true, episode: true,
+  'композиция': true, 'трек': true, 'песня': true, 'видео': true, 'сингл': true,
+  'альбом': true, 'плейлист': true, 'подкаст': true, 'выпуск': true, 'эпизод': true
+};
+var DURATION_RE = /^\d{1,2}:\d{2}(?::\d{2})?$/;
+var YEAR_RE = /^(?:19|20)\d{2}$/;
+var STATS_RE = /^\d+(?:[.,\s\u00a0]\d+)*(?:\s*[kmb]|(?:\s*(?:тыс|млн|млрд)\.?))?\s*(?:views?|plays?|listeners?|subscribers?|monthly audience|просмотр\S*|прослуш\S*|слушател\S*|подписчик\S*)$/i;
+
+function isSeparatorSegment(txt) {
+  return !txt || txt === '•' || txt === '·' || txt === '|' || txt === ',' || txt === '&' || txt === '/' || txt === '—' || txt === '-';
+}
+
+function isNonArtistSegment(txt) {
+  var t = String(txt || '').trim();
+  if (isSeparatorSegment(t)) return true;
+  if (ITEM_TYPE_LABELS[t.toLowerCase()]) return true;
+  if (DURATION_RE.test(t) || YEAR_RE.test(t) || STATS_RE.test(t)) return true;
+  return false;
+}
+
+function runBrowseEndpoint(run) {
+  return run && run.navigationEndpoint && run.navigationEndpoint.browseEndpoint || null;
+}
+
+function browsePageType(be) {
+  var cfg = be && be.browseEndpointContextSupportedConfigs && be.browseEndpointContextSupportedConfigs.browseEndpointContextMusicConfig;
+  return cfg && cfg.pageType ? String(cfg.pageType) : '';
+}
+
+function extractTrackArtist(runs, fallbackText) {
+  if (Array.isArray(runs) && runs.length > 0) {
+    var linked = [];
+    for (var i = 0; i < runs.length; i++) {
+      var r = runs[i];
+      if (!r || !r.text) continue;
+      var be = runBrowseEndpoint(r);
+      if (!be) continue;
+      var bid = String(be.browseId || '');
+      var pt = browsePageType(be);
+      if (pt === 'MUSIC_PAGE_TYPE_ARTIST' || pt === 'MUSIC_PAGE_TYPE_USER_CHANNEL' || bid.indexOf('UC') === 0) {
+        var name = String(r.text).trim();
+        if (name && linked.indexOf(name) < 0) linked.push(name);
+      }
+    }
+    if (linked.length > 0) return linked.join(', ');
+
+    // Unlinked fallback: scan groups split by '•' and skip type labels, durations, years, stats, and album/playlist links.
+    var parts = [];
+    var currentGroup = [];
+    var flushGroup = function () {
+      if (currentGroup.length === 0) return '';
+      var joined = currentGroup.join(', ');
+      currentGroup = [];
+      return joined;
+    };
+    for (var j = 0; j < runs.length; j++) {
+      var run = runs[j];
+      if (!run || run.text == null) continue;
+      var raw = String(run.text);
+      if (raw.indexOf('•') >= 0) {
+        var pieces = raw.split('•');
+        for (var p = 0; p < pieces.length; p++) {
+          var seg = pieces[p].trim();
+          if (p > 0) {
+            var done = flushGroup();
+            if (done) parts.push(done);
+          }
+          if (!isNonArtistSegment(seg)) currentGroup.push(seg);
+        }
+        continue;
+      }
+      var txt = raw.trim();
+      if (isNonArtistSegment(txt)) continue;
+      var rbe = runBrowseEndpoint(run);
+      var rpt = rbe ? browsePageType(rbe) : '';
+      if (rpt === 'MUSIC_PAGE_TYPE_ALBUM' || rpt === 'MUSIC_PAGE_TYPE_PLAYLIST') continue;
+      currentGroup.push(txt);
+    }
+    var last = flushGroup();
+    if (last) parts.push(last);
+    if (parts.length > 0) return parts[0];
+  }
+
+  var fallbackParts = String(fallbackText || '').split('•');
+  for (var f = 0; f < fallbackParts.length; f++) {
+    var cand = fallbackParts[f].trim();
+    if (!isNonArtistSegment(cand)) return cand;
+  }
+  return '';
+}
+
 function parseRowItem(r) {
   var cols = r.flexColumns || [];
   var title = cols[0] && cols[0].musicResponsiveListItemFlexColumnRenderer ? runsText(cols[0].musicResponsiveListItemFlexColumnRenderer.text) : '';
-  var sub = cols[1] && cols[1].musicResponsiveListItemFlexColumnRenderer ? runsText(cols[1].musicResponsiveListItemFlexColumnRenderer.text) : '';
+  var subObj = cols[1] && cols[1].musicResponsiveListItemFlexColumnRenderer ? cols[1].musicResponsiveListItemFlexColumnRenderer.text : null;
+  var sub = runsText(subObj);
+  var subRuns = subObj && Array.isArray(subObj.runs) ? subObj.runs : [];
   var cover = bestThumb(r.thumbnail);
   var vid = extractVideoId(r);
   if (vid && VIDEO_ID_RE.test(vid)) {
-    var artist = sub.split('•')[0].trim();
+    var artist = extractTrackArtist(subRuns, sub);
     return {
       kind: 'song',
       uri: 'ytmusic:track:' + vid,
@@ -136,7 +230,9 @@ function parseRowItem(r) {
 
 function parseTwoRowItem(r) {
   var title = runsText(r.title);
-  var sub = runsText(r.subtitle);
+  var subObj = r.subtitle || null;
+  var sub = runsText(subObj);
+  var subRuns = subObj && Array.isArray(subObj.runs) ? subObj.runs : [];
   var cover = bestThumb(r.thumbnailRenderer);
   var nav = r.navigationEndpoint || {};
   if (nav.watchEndpoint && VIDEO_ID_RE.test(nav.watchEndpoint.videoId || '')) {
@@ -144,7 +240,7 @@ function parseTwoRowItem(r) {
       kind: 'song',
       uri: 'ytmusic:track:' + nav.watchEndpoint.videoId,
       title: title,
-      artist: sub.split('•')[0].trim(),
+      artist: extractTrackArtist(subRuns, sub),
       cover: cover,
       durationMs: parseDurationMs(sub)
     };

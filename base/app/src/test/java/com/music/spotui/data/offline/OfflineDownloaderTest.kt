@@ -155,6 +155,8 @@ class OfflineDownloaderTest {
         assertEquals("audio/flac", OfflineDownloader.mimeForExt("flac"))
         assertEquals("audio/mp4", OfflineDownloader.mimeForExt("m4a"))
         assertEquals("audio/mpeg", OfflineDownloader.mimeForExt("mp3"))
-        assertEquals("audio/*", OfflineDownloader.mimeForExt("ogg"))
+        assertEquals("audio/ogg", OfflineDownloader.mimeForExt("ogg"))
+        assertEquals("audio/ogg", OfflineDownloader.mimeForExt("opus"))
+        assertEquals("audio/*", OfflineDownloader.mimeForExt("unknown"))
     }
 }

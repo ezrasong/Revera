@@ -793,7 +793,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         val missing = PageRecoveryRules.requeued(queued.map { it.uri }, playing, has)
         if (missing.isEmpty() || movement != moveSequence.get() || remoteControl || remoteActive || pausedByUser) return
         bridge.logger?.invoke("page back after a reload: ${missing.size} queued songs added to the queue again")
-        
+
         // At the head of the queue (not its tail), added at the tail they would play only once the played list is done.
         playNext(missing)
     }
@@ -2111,7 +2111,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             userMoveAt = clock()
             // It could not play (it did not start, the licence was refused): the page plays, as before it existed.
             // The shuffle goes with the play: a set_shuffling sent just before was undone by it.
-            val shuffle = shuffleChosen ?: _state.value?.shuffle
+            val shuffle = if (contextUri.startsWith("spotify:station:") && !order.isNullOrEmpty()) false else shuffleChosen ?: _state.value?.shuffle
             val played = runCatching { a.play(contextUri, trackUri, index, positionMs, order, shuffle) }
                 .onFailure { bridge.logger?.invoke("play outside the page failed (${it.message}): the page plays") }
             if (played.isSuccess) return
@@ -2292,7 +2292,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             if (fadeOut) {
                 // The element back at its level while paused (not heard): a new song started next
                 // must not begin at the bottom of the fade.
-                withContext(NonCancellable) { runCatching { fade(listOf(level!!), restore = true, ms = 1) } }
+                withContext(NonCancellable) { runCatching { fade(listOf(level), restore = true, ms = 1) } }
                 levelHeldUntil = clock() + LEVEL_HELD_GRACE_MS
                 levelRamps.decrementAndGet()
             }
@@ -2572,6 +2572,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     @Volatile private var repeatRestoreUntil = 0L
     /** Until when the page has not answered our last set of [wantedRepeat] yet. */
     @Volatile private var repeatHeldUntil = 0L
+    internal fun clearRepeatTimersForTest() { repeatRestoreUntil = 0L; repeatHeldUntil = 0L }
 
     /**
      * Reported: the repeat button forgets what it was, and repeat one loops a song two or three
@@ -2685,7 +2686,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         outside()?.let { a ->
             val ctx = _shown.value?.contextUri ?: _state.value?.contextUri
             val order = ctx?.let { c -> lastOrder?.takeIf { it.first == c }?.second }
-            val shuffle = shuffleChosen ?: _state.value?.shuffle
+            val shuffle = if (ctx?.startsWith("spotify:station:") == true && !order.isNullOrEmpty()) false else shuffleChosen ?: _state.value?.shuffle
             val skipped = runCatching { a.skipTo(item, ctx, order, shuffle) }
                 .onFailure { bridge.logger?.invoke("skipTo outside the page failed (${it.message}): the page skips") }
             if (skipped.isSuccess) return

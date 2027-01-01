@@ -462,7 +462,17 @@ function parseItemExtended(info) {
                 lowerTxt === "ep" ||
                 lowerTxt === "playlist" ||
                 lowerTxt === "video" ||
-                lowerTxt === "song"
+                lowerTxt === "song" ||
+                lowerTxt === "композиция" ||
+                lowerTxt === "трек" ||
+                lowerTxt === "песня" ||
+                lowerTxt === "видео" ||
+                lowerTxt === "сингл" ||
+                lowerTxt === "альбом" ||
+                lowerTxt === "плейлист" ||
+                lowerTxt === "подкаст" ||
+                lowerTxt === "выпуск" ||
+                lowerTxt === "эпизод"
               )
                 continue;
               if (/^\d{4}$/.test(txt)) continue;
@@ -509,7 +519,17 @@ function parseItemExtended(info) {
             lowerStxt === "ep" ||
             lowerStxt === "playlist" ||
             lowerStxt === "video" ||
-            lowerStxt === "song"
+            lowerStxt === "song" ||
+            lowerStxt === "композиция" ||
+            lowerStxt === "трек" ||
+            lowerStxt === "песня" ||
+            lowerStxt === "видео" ||
+            lowerStxt === "сингл" ||
+            lowerStxt === "альбом" ||
+            lowerStxt === "плейлист" ||
+            lowerStxt === "подкаст" ||
+            lowerStxt === "выпуск" ||
+            lowerStxt === "эпизод"
           )
             continue;
           if (/^\d{4}$/.test(stxt)) continue;

@@ -33,7 +33,7 @@ class GeniusPrefTest {
     private lateinit var installed: Registry
 
     @Before fun setUp() {
-        Graph::class.java.getDeclaredField("app").apply { isAccessible = true }.set(null, app)
+        Graph.setAppForTest(app)
         installed = Extensions.registry.value
         // Genius is a built-in extension: a source only once installed, which the app does at launch.
         Extensions.update {

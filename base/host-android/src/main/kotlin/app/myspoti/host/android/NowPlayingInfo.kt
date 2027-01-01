@@ -39,7 +39,7 @@ data class NowPlayingInfo(
 
     /** The notification shows the same (its text, its cover, its play / pause and 15 s buttons): not posted again. */
     fun sameNotification(other: NowPlayingInfo) = title == other.title && artist == other.artist && album == other.album &&
-        coverUrl == other.coverUrl && playing == other.playing && episode == other.episode
+        coverUrl == other.coverUrl && playing == other.playing && liked == other.liked && episode == other.episode
 
     /**
      * Where the system's extrapolation of [before] (published [elapsedMs] ago) puts the position

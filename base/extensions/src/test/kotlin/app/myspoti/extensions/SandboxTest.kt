@@ -216,7 +216,7 @@ class SandboxTest {
     }
 
     @Test fun featuresNameWhatThisAppUnderstands() {
-        assertEquals("""{"v":"audio.manifest,audio.expires,audio.quality,audio.source,audio.ahead,http.all,status,raw.base64,results,download.transform,audio.transform,sources.race,settings.section,util.sleep,lyrics.romanize,artwork"}""", eval("return myspoti.features.join(',');"))
+        assertEquals("""{"v":"audio.manifest,audio.expires,audio.quality,audio.source,audio.ahead,http.all,status,raw.base64,results,download.transform,audio.transform,sources.race,settings.section,util.sleep,lyrics.romanize,artwork,playback.sessions,playback.state"}""", eval("return myspoti.features.join(',');"))
     }
 
     @Test fun sleepCapsBackoffWithoutNeedingPermissions() {
@@ -455,6 +455,30 @@ class SandboxTest {
         try {
             runtime(script, manifest(provides = listOf("lyrics"), permissions = emptyList()))
             fail("listened without player.read")
+        } catch (e: ExtensionException) {
+            assertTrue(e.message!!.contains("playback.events"))
+        }
+    }
+
+    @Test fun playbackStateSupportsSnapshotsAndNullAndRequiresPlaybackGrant() {
+        val m = manifest(provides = emptyList(), permissions = listOf(PermissionRequest("player.read", why = "Presence")))
+        val script = "myspoti.on('playback-state', function (e) { myspoti.log(e ? e.sessionId + ' ' + e.playing : 'stopped'); });"
+        val host = FakeHost()
+        runtime(script, m, host).use {
+            assertTrue(it.listens(ExtensionRuntime.EVENT_PLAYBACK_STATE))
+            it.emit(ExtensionRuntime.EVENT_PLAYBACK_STATE, """{"sessionId":"session-1","playing":false}""")
+            it.emit(ExtensionRuntime.EVENT_PLAYBACK_STATE, "null")
+        }
+        assertEquals(listOf("session-1 false", "stopped"), host.logs)
+        val denied = FakeHost()
+        runtime(script, m, denied, granted = emptySet()).use {
+            assertFalse(it.listens(ExtensionRuntime.EVENT_PLAYBACK_STATE))
+            it.emit(ExtensionRuntime.EVENT_PLAYBACK_STATE, "null")
+        }
+        assertTrue(denied.logs.isEmpty())
+        try {
+            runtime(script, manifest(provides = emptyList(), permissions = emptyList()))
+            fail("listened without playback.events")
         } catch (e: ExtensionException) {
             assertTrue(e.message!!.contains("playback.events"))
         }

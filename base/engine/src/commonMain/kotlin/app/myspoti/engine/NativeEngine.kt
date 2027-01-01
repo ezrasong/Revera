@@ -28,36 +28,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
-/** What the engine tells its caller (UI, media session, logs). */
-sealed class EngineEvent {
-    data class Registered(val deviceId: String) : EngineEvent()
-    data class TrackLoading(val uri: String, val stateId: String) : EngineEvent()
-    data class StateReported(val debugSource: String, val position: Long?) : EngineEvent()
-    data class Preloaded(val uri: String) : EngineEvent()
-    /** A server-inserted ad is current. The engine fetches and reports nothing for it (ADS.md). */
-    data class AdBreak(val uri: String, val durationMs: Long) : EngineEvent()
-
-    /**
-     * Again, note here:
-     * Another Connect device took playback, the server cleared this device's state, so the player
-     * stopped and [now] is gone. The song and position are carried so the caller can bring it back.
-     */
-    data class PlaybackTaken(val uri: String?, val positionMs: Long) : EngineEvent()
-
-    /**
-     * The state machine has no song after this one. The uri comes with the event: a dealer frame
-     * at the end of a context can clear [now] before the caller handles it, and the song to carry
-     * on from must not depend on that race.
-     */
-    data class ContextEnded(val uri: String, val contextUri: String?) : EngineEvent()
-    data class TokenRefreshed(val url: String) : EngineEvent()
-    data class Unauthorized(val url: String) : EngineEvent()
-    data class RateLimited(val url: String, val retryAfterMs: Long, val attempt: Int) : EngineEvent()
-    data class Failure(val message: String) : EngineEvent()
-    /** The dealer WebSocket closed: no command reaches this device until it is started again. */
-    object Disconnected : EngineEvent()
-}
-
 /**
  * The native playback engine: the Web Player's device and play reporting, without its page.
  *
@@ -97,6 +67,7 @@ class NativeEngine(
         val speed: Double = 1.0,
         val bitrate: Int = 0,
         val codec: String = "",
+        val provider: String? = null,
     )
 
     private val _now = kotlinx.coroutines.flow.MutableStateFlow<Now?>(null)
@@ -126,18 +97,18 @@ class NativeEngine(
             m.uri, m.name.orEmpty(), p.artists, m.groupName.orEmpty(),
             p.imageUrl, m.duration, playing, positionMs, env.nowMs(), m.contextUri, buffering,
             p.authors, m.groupUri, effectiveSpeed(m.uri, p.track.contentType),
-            p.media.bitrate, p.media.codec,
+            p.media.bitrate, p.media.codec, p.trackProvider,
         )
     }
 
-    private fun publishNowTrack(track: SmTrack?, positionMs: Long, playing: Boolean, buffering: Boolean = false, bitrate: Int = 0, codec: String = "") {
+    private fun publishNowTrack(track: SmTrack?, positionMs: Long, playing: Boolean, buffering: Boolean = false, bitrate: Int = 0, codec: String = "", provider: String? = null) {
         val m = track?.metadata
         _now.value = if (m == null) null else Now(
             m.uri, m.name.orEmpty(), m.authors.mapNotNull { it.name }.joinToString(", "), m.groupName.orEmpty(),
             bestImageUrl(m.images),
             m.duration, playing, positionMs, env.nowMs(), m.contextUri, buffering,
             m.authors.mapNotNull { a -> a.name?.let { (a.uri ?: "") to it } }, m.groupUri,
-            effectiveSpeed(m.uri, track.contentType), bitrate, codec,
+            effectiveSpeed(m.uri, track.contentType), bitrate, codec, provider,
         )
     }
 
@@ -428,13 +399,17 @@ class NativeEngine(
     }
 
     /** True when the state machine has no playing track after the current one (end of context). */
-    suspend fun hasNoPlayingNext(): Boolean = lock.withLock {
+    suspend fun hasNoPlayingNext(): Boolean = hasNoNext(includeAutoplay = true)
+
+    suspend fun hasNoNonAutoplayNext(): Boolean = hasNoNext(includeAutoplay = false)
+
+    private suspend fun hasNoNext(includeAutoplay: Boolean): Boolean = lock.withLock {
         val p = current ?: return@withLock false
         val sm = machine ?: return@withLock false
         val state = stateFor(sm, p.stateId) ?: return@withLock false
         if (state.options?.repeatingTrack == true) return@withLock false
         val resolved = nextAfter(sm, state, p.track)
-        resolved == null || resolved.first.paused
+        resolved == null || resolved.first.paused || (!includeAutoplay && resolved.second.trackProvider == "autoplay")
     }
     suspend fun skipTo(uri: String, uid: String? = null) { command("skip_next", targetFields(uri, uid)) }
 
@@ -635,7 +610,7 @@ class NativeEngine(
         val paused = cmd.stateRef.paused
         val cur = current
         val resuming = !paused && cur?.wantPaused == true && pendingCommands.firstOrNull { it.unlocks }?.type == "resume"
-        val seekTo = cmd.seekTo?.toLong()?.takeUnless { resuming && cur?.stateId == state.id }
+        val seekTo = cmd.seekTo?.toLong()?.takeUnless { resuming && cur.stateId == state.id }
         if (cur == null || cur.stateId != state.id) {
             val track = sm.tracks.getOrNull(state.track) ?: run {
                 ackCommand()
@@ -847,14 +822,14 @@ class NativeEngine(
         if (!afterAd) clearAdBreak()
         emit(EngineEvent.TrackLoading(track.metadata.uri, state.id))
         val file = Resolver.chooseFile(track, formatFilter, lowestQuality) ?: throw EngineException.Protocol("no playable file for ${track.metadata.uri}")
-        publishNowTrack(track, position, false, buffering = !paused)
+        publishNowTrack(track, position, false, buffering = !paused, provider = state.trackProvider)
         val t0 = env.nowMs()
         val pending = takeLookahead(file.fileId)
         val p = try {
             val media = resolver.cached(file.fileId)
                 ?: pending?.await()?.takeIf(resolver::isFresh)?.also(resolver::remember)
                 ?: resolver.resolve(track, file)
-            val playback = Playback(state.id, track, file, media, position, paused, reasonStart, t0, env.nowMs() - t0)
+            val playback = Playback(state.id, track, file, media, position, paused, reasonStart, t0, env.nowMs() - t0, trackProvider = state.trackProvider)
             current = playback
             publishNow(playback, position, false, buffering = !paused)
             applySpeedFor(track.metadata.uri, track.contentType)

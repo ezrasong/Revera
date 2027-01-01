@@ -72,7 +72,7 @@
     },
 
     /**
-     * Listens to the app: on('track' | 'playback', fn) needs playback.events, on('auth', fn)
+     * Listens to the app: on('track' | 'playback' | 'playback-state', fn) needs playback.events, on('auth', fn)
      * webview.auth, on('online', fn) network, on('setting', fn) settings.page ({ key } when one of
      * its settings changed, { key, pressed: true } for a button setting, { key, network: true } when the
      * network changed a perNetwork setting's value).
@@ -132,7 +132,7 @@
     sources: Object.freeze({ race: function (hook, query, lanes) {
       return parse(host.sourceRace(String(hook),JSON.stringify(query),JSON.stringify(lanes)));
     } }),
-    features: Object.freeze(['audio.manifest', 'audio.expires', 'audio.quality', 'audio.source', 'audio.ahead', 'http.all', 'status', 'raw.base64', 'results', 'download.transform', 'audio.transform', 'sources.race', 'settings.section', 'util.sleep', 'lyrics.romanize', 'artwork'].concat(info.mirror ? ['player.localMute'] : [], info.attest ? ['attest'] : [], info.lyricsCodecs ? ['lyrics.codecs'] : [])),
+    features: Object.freeze(['audio.manifest', 'audio.expires', 'audio.quality', 'audio.source', 'audio.ahead', 'http.all', 'status', 'raw.base64', 'results', 'download.transform', 'audio.transform', 'sources.race', 'settings.section', 'util.sleep', 'lyrics.romanize', 'artwork', 'playback.sessions', 'playback.state'].concat(info.mirror ? ['player.localMute'] : [], info.attest ? ['attest'] : [], info.lyricsCodecs ? ['lyrics.codecs'] : [])),
 
     /**
      * A sign-in page (webview.auth): open({ url, callback, hidden }) shows url in a web view of its

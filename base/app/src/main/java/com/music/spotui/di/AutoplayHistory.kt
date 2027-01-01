@@ -12,8 +12,11 @@ internal class AutoplayHistory(private val capacity: Int = 16) {
         if (recent.size > capacity) recent.remove(recent.first())
     }
 
+    @Synchronized fun eligible(seed: String, uri: String): Boolean =
+        uri.startsWith("spotify:track:") && uri != seed && uri !in recent
+
     @Synchronized fun next(seed: String, candidates: List<String>): String? =
-        candidates.firstOrNull { it.startsWith("spotify:track:") && it != seed && it !in recent }
+        candidates.firstOrNull { eligible(seed, it) }
 
     @Synchronized fun clear() = recent.clear()
 }

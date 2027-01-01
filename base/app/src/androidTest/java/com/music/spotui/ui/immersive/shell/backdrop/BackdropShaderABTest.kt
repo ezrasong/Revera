@@ -897,7 +897,7 @@ half4 main(float2 coord) {
                             c.restore()
                         }
                         // Ensure cachedCf stays referenced.
-                        check(cachedCf != null)
+                        java.lang.ref.Reference.reachabilityFence(cachedCf)
                     },
                 )
             } finally {
