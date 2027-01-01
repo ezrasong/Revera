@@ -1,3 +1,20 @@
+# Sonolyth
+
+I forked [Revera](https://github.com/caruno-git/Revera) to bring playback controls to the lock screen and Origin Island on my vivo X300 Ultra. This build uses Revera’s player and retains the [Myspoti](https://github.com/kota-zo/myspoti) and Orpheon credits and [GPL-3.0 license](LICENSE).
+
+[Download the ARM64 build](https://github.com/ezrasong/sonolyth/releases/latest) · [OriginOS source](https://github.com/ezrasong/sonolyth/tree/feature/originos-edition) · [Build instructions](https://github.com/ezrasong/sonolyth/blob/feature/originos-edition/docs/originos.md)
+
+## Why does it show up as Spotify?
+
+OriginOS checks an app’s Android package name when deciding which players get system controls. This build uses `com.spotify.music` and the launcher label **Spotify**. On my X300 Ultra running the Chinese version of OriginOS 7, that made the controls appear in Origin Player on the lock screen and in Origin Island on the home screen. Support can vary by firmware.
+
+**Sonolyth is an unofficial, independently signed build.** Spotify does not publish or endorse it. Because the two apps share a package name, Android cannot install them side by side or update one with the other.
+
+Use the GitHub release above for Sonolyth. The downloads and update instructions below belong to upstream Revera.
+
+<details>
+<summary>Upstream Revera README and credits</summary>
+
 # Revera
 
 Revera is an independent community fork of Orpheon / Myspoti. Original credits and GPL-3.0 licensing are preserved.
@@ -223,3 +240,5 @@ GPL-3.0. If you reuse this code, you must credit Myspoti (https://github.com/kot
 publish your complete source under GPL-3.0. Closed-source or uncredited copies are
 violations and will be reported to the hosting platform (DMCA takedown). See also
 [`AGENTS.md`](AGENTS.md).
+
+</details>
